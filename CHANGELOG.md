@@ -1,3 +1,63 @@
+## Unreleased — Back off the native operation recovery scan (OSC-174)
+
+- Changed: the native owner's operation recovery scan no longer walks every unfinished operation
+  each second. It still reads one page of 32 operations per tick and recovers each operation once
+  per pass, but a new pass starts about 17 s (16 s plus one tick) after the previous one started.
+  About 32 stuck operations (for example after webhook failures) previously cost about 95
+  native-actions requests a second with no alerts; the bound is now 1 + 3N/16 per second.
+- Unchanged: manual-source pulls keep their 1 s cadence, boot recovery runs once per lease epoch
+  and an owner restart starts a fresh pass at once. The scan is the crash-recovery path; the normal
+  delivery path does not wait for it. Pass spacing stays below the 30 s permit window while a pass
+  fits (up to about 380 operations; production holds about 32).
+- No wire or configuration change. Pairs with OSCAR OSC-173 (reconciled operations leave
+  `recover()`); either can ship first. Rollback: the previous native image.
+
+## Unreleased — Native per-alert delivery ledger (OSC-136)
+
+- The native reader remembers, per alert and native target, the ordinary coverage this process
+  confirmed with OSCAR. A tick contacts OSCAR only for alerts that are new, changed (labels,
+  severity revision, episode or lifecycle), resolved, due for a repeat or due for a retry, instead
+  of re-admitting every tracked firing alert every `group_interval`.
+- Failed or timed-out calls back off per alert (30 s, 1 m, 2 m, 4 m, then 5 m) while the alert is
+  unchanged; siblings are not re-sent. A deferred resolve keeps its group.
+- The ledger clears on a lease epoch change and on every configuration reload. Covered replies
+  start a skip only when OSCAR returns `next_eligible` (OSC-144); older stores omit it and the
+  reader keeps asking. No wire change is required; the field is optional.
+- Observability: `alertmanager_oscar_native_ledger_entries`,
+  `alertmanager_oscar_native_ledger_decisions_total{decision,reason}` (skip/covered, defer/backoff,
+  contact/new|changed|resolved|due|retry|fallback) and
+  `alertmanager_oscar_native_ledger_invalidations_total{cause}` (lease, config, revision,
+  confirmed_contact). A read-only `GET /api/v2/oscar/ledger?fingerprint=<fp>` returns one alert's
+  entries (lifecycle, label hash, next due time, retry backoff, lease epoch, invalidation version).
+
+## Unreleased — Native lease isolation and capacity metrics (OSC-139)
+
+- Lease acquire and renew use a dedicated two-connection client, so delivery and recovery calls
+  can no longer starve renewal and hold every native member.
+- New flags `--oscar.action-store-max-conns` (default 16, today's pool) and
+  `--oscar.action-store-timeout` (default 3s) size the delivery pool. Zero uses the default.
+- New metrics: `alertmanager_oscar_native_calls_total{command,outcome}`,
+  `alertmanager_oscar_native_call_duration_seconds{command}`,
+  `alertmanager_oscar_native_pool_wait_seconds{pool}`, `alertmanager_oscar_native_held_total{reason,state}`,
+  `alertmanager_oscar_native_resident_slots`, `alertmanager_oscar_native_handoff_overflow_total`,
+  `alertmanager_oscar_native_handoff_backpressure_total` and `alertmanager_oscar_native_lease_ready`. Wire formats are unchanged; no OSCAR change is required.
+
+## Unreleased — Native capacity back-pressure
+
+- Lifecycle edges of evicted native episodes are no longer discarded when the handoff queue is
+  full. Each key queues at most one handoff, so a GC close or resolve reaches the journal instead of
+  leaving the OSCAR episode firing. While handoffs are at their bound and slots are saturated, new
+  enrollments fail fast and retry (held until saturation or the queue clears) so queued edges drain
+  first.
+- New flags `--oscar.action-max-episodes` and `--oscar.action-max-handoffs`, both default 65,536
+  (previously a fixed 4,096), sized for 10 alerts/s with 30-minute lifetimes. The episode bound
+  also caps detached direct entries and in-flight manual sources. Zero selects the default;
+  negative values fail startup when the native owner is enabled.
+- No OSCAR, wire or schema change; existing deployments pick up the new defaults. Episodes already
+  left firing by earlier drops are not repaired. Per-alert backoff (OSC-136) is not included:
+  callers refused a slot retry on the existing hold and next-flush paths. Operator qualification
+  is pending.
+
 ## Unreleased — Route policy escalations on the effective severity
 
 - The native policy command accepts an empty destination scope for escalation. Pending destinations

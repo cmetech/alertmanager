@@ -44,16 +44,63 @@ An ambiguous floor write holds its own and dependent entries while the original
 CAS is reconciled. The selected and ordinary paths reevaluate dependencies after
 blocking preparation. The existing entry token remains sufficient for late settlement.
 
-Up to 4,096 mutable episode coordinators are resident at once. A clock evicts
-quiescent journaled slots, keeps their live projection and claim witness, and
-rehydrates through indexed selectors. Ordered lifecycle handoffs are separately
-bounded; loss of intermediate evidence conservatively holds the affected source
-bucket. A missing provider pointer cannot close an unseen interval. Resident
-direct passes pin local ownership until conclusive settlement, including across
-provider replacement. Detached direct entries use up to 4,096 exact keys with a
-counted hash-bucket hold on overflow. An ambiguous pre-enrollment contact remains
-local to the process.
+Up to `--oscar.action-max-episodes` (default 65,536) mutable episode
+coordinators are resident at once. The default covers 10 alerts/s with
+30-minute lifetimes, including resolved alerts awaiting provider GC. A clock
+evicts quiescent journaled slots, keeps their live projection and claim witness,
+and rehydrates through indexed selectors. An evicted key's lifecycle edges queue
+as ordered handoffs, at most one per key, and are never discarded for capacity;
+a queued handoff holds its source like an unresolved summary. While the queue is
+at `--oscar.action-max-handoffs` (default 65,536), only an enrollment that
+absorbs a queued handoff (normally the drain) may evict a resident: other
+enrollments fail fast and retry on their existing path,
+so new first contacts stay held until saturation or the queue clears. Loss of
+intermediate evidence beyond a key's transition limit conservatively holds the
+affected source bucket. A missing provider pointer cannot close an unseen
+interval. Resident direct passes pin local ownership until conclusive
+settlement, including across provider replacement. Detached direct entries use
+up to the episode bound of exact keys with a counted hash-bucket hold on
+overflow. An ambiguous pre-enrollment contact remains local to the process.
 
+
+## Ordinary delivery ledger
+
+Each configuration graph keeps an in-memory ledger keyed by aggregation group,
+receiver integration and provider fingerprint. A tracked firing member of an
+unprepared integration skips its admission only while its episode reference,
+severity revision, lifecycle, outgoing labels and non-terminal state equal the
+recorded entry and the local deadline has not passed. Deadlines come from this
+process's own confirmed full-scope ordinary settle (taken before the settle
+request, so never later than OSCAR's `next_eligible`) or from a covered row's
+optional `next_eligible`, mapped through the lease clock anchor. Anything else
+asks OSCAR as before. Any contact entered on the same OSCAR target key
+(ordinary or explicit, any scope or route) drops every entry for that target,
+because its confirmation can lower `next_eligible`; a deadline read before such
+an invalidation is not recorded. Failed calls back off per member while it is unchanged;
+a deferred resolved member holds its group. A lease epoch change or reload
+clears the ledger; a lapsed lease decides and records nothing until it renews.
+Entries are bounded at 100,000 (tens of MB). There is no management UI: the
+ledger is rebuildable memory and OSCAR stays the source of truth. The
+`alertmanager_oscar_native_ledger_*` metrics report entries, decisions and
+invalidations, and `GET /api/v2/oscar/ledger?fingerprint=<fp>` (read-only,
+alongside the other unauthenticated `/api/v2/oscar` reads) returns one alert's
+entries. The alerts page is unaffected: a skip removes only the OSCAR call.
+
+## Journal connections and observability
+
+Lease acquire and renew run on their own two-connection client with a fixed
+3-second timeout. Admissions, settlements, lookups and recovery share the
+delivery pool, sized by `--oscar.action-store-max-conns` (default 16: two
+in-flight calls per OSCAR alertmanager API worker at the tested eight workers)
+and `--oscar.action-store-timeout` (default 3s, including the pool wait).
+Revisit the default when OSCAR sizes dedicated native-action workers.
+`alertmanager_oscar_native_calls_total` and `_call_duration_seconds` report
+each call by command and outcome; `_pool_wait_seconds` reports connection
+waits per pool. `_held_total` counts held members by reason code and state,
+`_lease_ready` shows whether delivery may proceed, and `_resident_slots` and
+`_handoff_overflow_total` (per-alert transition overflow) and
+`_handoff_backpressure_total` (enrollments refused at the hand-off bound) show
+episode capacity.
 
 ## Firing member identity and entry
 
