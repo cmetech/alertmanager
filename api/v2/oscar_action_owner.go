@@ -1701,6 +1701,10 @@ func (o *nativeActionOwner) Eligibility(ctx context.Context, refs []EpisodeRef) 
 type ActionDialer = func(context.Context, string, string) (net.Conn, error)
 
 func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) error {
+	episodes, handoffs, err := c.bounds()
+	if c.Enabled && err != nil {
+		return err
+	}
 	keys := map[string][]byte{}
 	used := map[string]bool{}
 	forbidden := append([][]byte{}, api.conversionCallbackKey, api.silenceMutationKey)
@@ -1741,10 +1745,6 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 		}
 		api.Handler = api.scopedPageRoutes(actionRoutes(api.Handler, nil, nil, func() bool { return false }), keys["operator"])
 		return nil
-	}
-	episodes, handoffs, err := c.bounds()
-	if err != nil {
-		return err
 	}
 	var dialer ActionDialer
 	if len(dial) > 0 {
