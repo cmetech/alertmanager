@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -89,6 +90,18 @@ func TestScopedPage(t *testing.T) {
 	group := func(k, v string) string {
 		return fmt.Sprintf(`{"items":[{"field":"label:%s","operator":"equals","value":"%s"}]}`, k, v)
 	}
+	t.Run("paired Python owner through TLS proxy", func(t *testing.T) {
+		python, script := os.Getenv("OSCAR_SCOPE_PYTHON"), os.Getenv("OSCAR_SCOPE_SCRIPT")
+		if python == "" || script == "" {
+			t.Skip("requires explicit paired Python interpreter and script")
+		}
+		server := httptest.NewServer(api.Handler)
+		defer server.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, python, script, server.URL, key).CombinedOutput()
+		require.NoError(t, err, string(output))
+	})
 	envelope := func(scope, query string) string {
 		return fmt.Sprintf(`{"version":1,"scope":%s,"query":%s}`, scope, query)
 	}
