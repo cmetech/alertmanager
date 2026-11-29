@@ -62,6 +62,8 @@ type API struct {
 // Options for the creation of an API object. Alerts, Silences and GroupFunc
 // are mandatory. The zero value for everything else is a safe default.
 type Options struct {
+	ActionOwner                                             apiv2.ActionOwnerConfig
+	ManagedOwnerScheme, ManagedOwnerCA, ManagedOwnerKeyFile string
 	// SilenceMutationKey enables OSCAR's native silence-write guard when set.
 	SilenceMutationKey      []byte
 	InhibitionKey           []byte
@@ -189,7 +191,10 @@ func (o Options) validate() error {
 
 // New creates a new API object combining all API versions. Note that an Update
 // call is also needed to get the APIs into an operational state.
-func New(opts Options) (*API, error) {
+func New(opts Options) (*API, error) { return NewWithActionDialer(opts, nil) }
+
+// NewWithActionDialer constructs the same API with an explicit private authority dialer.
+func NewWithActionDialer(opts Options, dial apiv2.ActionDialer) (*API, error) {
 	if err := opts.validate(); err != nil {
 		return nil, fmt.Errorf("invalid API options: %w", err)
 	}
@@ -213,8 +218,14 @@ func New(opts Options) (*API, error) {
 		return nil, err
 	}
 	v2.InstallConversionAdmission(opts.ConversionAdmissionKeys, opts.ConversionCallbackKey)
+	if err := v2.InstallManagedOwner(opts.ManagedOwnerScheme, opts.ManagedOwnerCA, opts.ManagedOwnerKeyFile, opts.ConversionAdmissionKeys, opts.ConversionCallbackKey); err != nil {
+		return nil, err
+	}
+	if err := v2.InstallActionOwner(opts.ActionOwner, dial); err != nil {
+		return nil, err
+	}
 	// Conversion installation rebuilds its wrapper from the base handler. Mount
-	// the managed API afterward so both guards remain reachable.
+	// the managed API last so it wraps every OSCAR guard and stays reachable.
 	v2.ConfigureManagedInhibition(opts.ManagedInhibition, opts.InhibitionKey)
 	connect := apiconnect.NewAPI(effective.connect)
 
@@ -374,8 +385,16 @@ func (api *API) Update(cfg *config.Config, setAlertStatus func(ctx context.Conte
 // TimingIntegration identifies a loaded receiver integration for the OSCAR
 // native paged alert view.
 type (
+	ActionOwnerConfig = apiv2.ActionOwnerConfig
+	ActionDialer      = apiv2.ActionDialer
 	TimingIntegration = apiv2.TimingIntegration
 	TimingLookupFunc  = apiv2.TimingLookupFunc
+)
+
+// Native action journal pool defaults (see apiv2.ActionOwnerConfig).
+const (
+	DefaultActionMaxConns = apiv2.DefaultActionMaxConns
+	DefaultActionTimeout  = apiv2.DefaultActionTimeout
 )
 
 func (api *API) PauseTiming() {
@@ -433,6 +452,9 @@ func (api *API) instrumentHandler(prefix string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, _ := strings.CutPrefix(r.URL.Path, prefix)
 		// avoid high cardinality label values by replacing the actual silence IDs with a placeholder
+		if strings.HasPrefix(path, "/api/v2/oscar/actions/") && path != "/api/v2/oscar/actions/eligibility" {
+			path = "/api/v2/oscar/actions/{operation_id}"
+		}
 		if strings.HasPrefix(path, "/api/v2/silence/") {
 			path = "/api/v2/silence/{silenceID}"
 		}

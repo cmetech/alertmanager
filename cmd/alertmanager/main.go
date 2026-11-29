@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -55,6 +56,21 @@ func run() int {
 		oscarInhibitionObservationURL     = kingpin.Flag("oscar.inhibition-observation-url", "Fixed owner-service inhibition observation endpoint.").String()
 		oscarInhibitionObservationKeyFile = kingpin.Flag("oscar.inhibition-observation-key-file", "Dedicated inhibition observation credential file.").String()
 		oscarInhibitionKeyFile            = kingpin.Flag("oscar.inhibition-key-file", "Dedicated OSCAR managed inhibition service credential file.").String()
+		oscarConversionKeys               = kingpin.Flag("oscar.conversion-ingress-key", "Confined producer/key-id:secret-file admission binding; repeat for each actor.").Strings()
+		actionEnabled                     = kingpin.Flag("oscar.native-actions", "Enable the version-gated native action owner.").Bool()
+		actionScheme                      = kingpin.Flag("oscar.action-store-scheme", "Internal transport to the native action journal.").Default("https").Enum("http", "https")
+		actionCA                          = kingpin.Flag("oscar.action-store-ca-file", "CA of the private action journal.").String()
+		actionKey                         = kingpin.Flag("oscar.action-owner-key-file", "Private action journal credential.").String()
+		actionOperator                    = kingpin.Flag("oscar.action-operator-key-file", "Middleware operator assertion verification key.").String()
+		actionPolicy                      = kingpin.Flag("oscar.action-policy-key-file", "Middleware policy assertion verification key.").String()
+		actionMaxEpisodes                 = kingpin.Flag("oscar.action-max-episodes", "Resident native episode slots; also caps detached direct entries and in-flight manual sources. Idle slots are evicted past it.").Default("65536").Int()
+		actionMaxHandoffs                 = kingpin.Flag("oscar.action-max-handoffs", "Queued native lifecycle hand-offs above which new enrollments are retried instead of evicting a resident. Hand-offs are never dropped for capacity.").Default("65536").Int()
+		actionMaxConns                    = kingpin.Flag("oscar.action-store-max-conns", "Maximum concurrent delivery and recovery connections to the native action journal. Lease renewal uses its own two connections. The default keeps two in-flight calls per OSCAR alertmanager API worker at the tested eight workers.").Default(strconv.Itoa(api.DefaultActionMaxConns)).Int()
+		actionTimeout                     = kingpin.Flag("oscar.action-store-timeout", "Timeout of each native action journal delivery or recovery call, including the wait for a pooled connection.").Default(api.DefaultActionTimeout.String()).Duration()
+		managedOwnerScheme                = kingpin.Flag("oscar.managed-owner-scheme", "Configured internal transport to the private managed receiver owner.").Default("https").Enum("http", "https")
+		managedOwnerCA                    = kingpin.Flag("oscar.managed-owner-ca-file", "CA of the private managed receiver owner.").String()
+		managedOwnerKey                   = kingpin.Flag("oscar.managed-owner-key-file", "Distinct managed receiver owner credential.").String()
+		oscarConversionCallbackKey        = kingpin.Flag("oscar.conversion-callback-key-file", "Expected native callback credential for conversion admission readiness.").String()
 		oscarSilenceKeyFile               = kingpin.Flag("oscar.silence-mutation-key-file", "OSCAR secret file required for native silence writes.").String()
 		retention                         = kingpin.Flag("data.retention", "How long to keep data for.").Default("120h").Duration()
 		maintenanceInterval               = kingpin.Flag("data.maintenance-interval", "Interval between garbage collection and snapshotting to disk of the silences and the notification logs.").Default("15m").Duration()
@@ -65,8 +81,6 @@ func run() int {
 		perAlertNameLimit                 = kingpin.Flag("alerts.per-alertname-limit", "Maximum number of alerts per alertname. If negative or zero, no limit is set.").Default("0").Int()
 		dispatchMaintenanceInterval       = kingpin.Flag("dispatch.maintenance-interval", "Interval between maintenance of aggregation groups in the dispatcher.").Default("30s").Duration()
 		dispatchStartDelay                = kingpin.Flag("dispatch.start-delay", "Minimum amount of time to wait before dispatching alerts. This option should be synced with value of --rules.alert.resend-delay on Prometheus.").Default("0s").Duration()
-		oscarConversionKeys               = kingpin.Flag("oscar.conversion-ingress-key", "Confined producer/key-id:secret-file admission binding; repeat for each actor.").Strings()
-		oscarConversionCallbackKey        = kingpin.Flag("oscar.conversion-callback-key-file", "Expected native callback credential for conversion admission readiness.").String()
 
 		webConfig                  = webflag.AddFlags(kingpin.CommandLine, ":9093")
 		externalURL                = kingpin.Flag("web.external-url", "The URL under which Alertmanager is externally reachable (for example, if Alertmanager is served via a reverse proxy). Used for generating relative and absolute links back to Alertmanager itself. If the URL has a path portion, it will be used to prefix all HTTP endpoints served by Alertmanager. If omitted, relevant URL components will be derived automatically.").String()
@@ -152,7 +166,7 @@ func run() int {
 	for _, binding := range *oscarConversionKeys {
 		name, path, ok := strings.Cut(binding, ":")
 		parts := strings.Split(name, "/")
-		if !ok || len(parts) != 2 || parts[1] != "v1" || (parts[0] != "webhookreceiver" && parts[0] != "trapreceiver" && parts[0] != "alertmanager-resolution") {
+		if !ok || len(parts) != 2 || parts[1] != "v1" || (parts[0] != "smtpreceiver" && parts[0] != "webhookreceiver" && parts[0] != "trapreceiver" && parts[0] != "alertmanager-resolution") {
 			logger.Error("invalid confined conversion admission binding")
 			return 1
 		}
@@ -278,8 +292,11 @@ func run() int {
 		InhibitionObservations:       *oscarInhibitionObservations,
 		InhibitionObservationURL:     *oscarInhibitionObservationURL,
 		InhibitionObservationKeyFile: *oscarInhibitionObservationKeyFile,
-		ConversionAdmissionKeys:      conversionKeys,
-		ConversionCallbackKey:        conversionCallbackKey,
+		ActionOwner:                  api.ActionOwnerConfig{Enabled: *actionEnabled, Scheme: *actionScheme, CAFile: *actionCA, StoreKeyFile: *actionKey, OperatorKeyFile: *actionOperator, PolicyKeyFile: *actionPolicy, MaxEpisodes: *actionMaxEpisodes, MaxHandoffs: *actionMaxHandoffs, MaxConns: *actionMaxConns, Timeout: *actionTimeout},
+		ManagedOwnerScheme:           *managedOwnerScheme,
+		ManagedOwnerCA:               *managedOwnerCA, ManagedOwnerKeyFile: *managedOwnerKey,
+		ConversionAdmissionKeys: conversionKeys,
+		ConversionCallbackKey:   conversionCallbackKey,
 
 		ClusterBindAddr:        *clusterBindAddr,
 		ClusterAdvertiseAddr:   *clusterAdvertiseAddr,

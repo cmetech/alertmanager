@@ -42,6 +42,10 @@ var tracer = tracing.NewTracer("github.com/prometheus/alertmanager/inhibit")
 // currently active alerts and a set of inhibition rules. It implements the
 // Muter interface.
 type Inhibitor struct {
+	uncertainMu sync.RWMutex
+	uncertain   map[model.Fingerprint]*alert.Alert
+	// Project supplies the current effective member under the publication fence. Set before Run.
+	Project    func(*alert.Alert, func(*alert.Alert))
 	alerts     provider.Alerts
 	rules      []*InhibitRule
 	logger     *slog.Logger
@@ -111,6 +115,10 @@ func (ih *Inhibitor) run(ctx context.Context) {
 }
 
 func (ih *Inhibitor) processAlert(ctx context.Context, a *alert.Alert) {
+	if ih.Project != nil {
+		ih.Project(a, func(current *alert.Alert) { ih.UpdateProjection(a.Fingerprint(), current) })
+		return
+	}
 	_, span := tracer.Start(ctx, "inhibit.Inhibitor.processAlert",
 		trace.WithAttributes(
 			attribute.String("alerting.alert.name", a.Name()),
@@ -127,6 +135,17 @@ func (ih *Inhibitor) processAlert(ctx context.Context, a *alert.Alert) {
 			span.AddEvent("alert matched rule source", trace.WithAttributes(attr))
 			span.SetAttributes(attr)
 			r.cache.set(a)
+		}
+	}
+}
+
+// UpdateProjection replaces or removes a source in every inhibition rule.
+func (ih *Inhibitor) UpdateProjection(source model.Fingerprint, effective *alert.Alert) {
+	for _, rule := range ih.rules {
+		if effective != nil && rule.SourceMatchers.Matches(effective.Labels) {
+			rule.cache.replace(source, effective)
+		} else {
+			rule.cache.replace(source, nil)
 		}
 	}
 }
@@ -176,18 +195,34 @@ func (ih *Inhibitor) Stop() {
 	}
 }
 
+type providerFingerprintKey struct{}
+
+// WithProviderFingerprint preserves the original identity when predicting status for an effective view.
+func WithProviderFingerprint(ctx context.Context, fp model.Fingerprint) context.Context {
+	return context.WithValue(ctx, providerFingerprintKey{}, fp)
+}
+
 // Mutes returns true iff the given label set is muted.  It implements the
 // Muter interface.
 func (ih *Inhibitor) Mutes(ctx context.Context, lset labelset.LabelSet) bool {
-	return ih.mutes(ctx, lset, nil)
+	fp, ok := ctx.Value(providerFingerprintKey{}).(model.Fingerprint)
+	if !ok {
+		fp = lset.Fingerprint()
+	}
+	return ih.mutes(ctx, lset, fp, nil)
+}
+
+// MutesSource excludes the same provider member even when its routing labels changed.
+func (ih *Inhibitor) MutesSource(ctx context.Context, lset labelset.LabelSet, source model.Fingerprint) bool {
+	return ih.mutes(ctx, lset, source, nil)
 }
 
 // MutesAlert shares the native decision and records the full occurrence only on notification evaluation.
 func (ih *Inhibitor) MutesAlert(ctx context.Context, a *alert.Alert) bool {
-	return ih.mutes(ctx, a.LabelSet(), a)
+	return ih.mutes(ctx, a.LabelSet(), a.ProviderSource().Fingerprint(), a)
 }
 
-func (ih *Inhibitor) mutes(ctx context.Context, lset labelset.LabelSet, target *alert.Alert) bool {
+func (ih *Inhibitor) mutes(ctx context.Context, lset labelset.LabelSet, source model.Fingerprint, target *alert.Alert) bool {
 	fp := lset.Fingerprint()
 
 	_, span := tracer.Start(ctx, "inhibit.Inhibitor.Mutes",
@@ -218,8 +253,7 @@ func (ih *Inhibitor) mutes(ctx context.Context, lset labelset.LabelSet, target *
 		)
 		// If we are here, the target side matches. If the source side matches, too, we
 		// need to exclude inhibiting alerts for which the same is true.
-		exclude := r.SourceMatchers.Matches(lset.LabelSet)
-		if inhibitedByFP, source, eq := r.cache.findSelected(lset.LabelSet, now, func(a *alert.Alert) bool { return !exclude || !r.TargetMatchers.Matches(a.Labels) }); eq {
+		if inhibitedByFP, sourceAlert, eq := r.findEqualSelected(lset.LabelSet, r.SourceMatchers.Matches(lset.LabelSet), now, &source); eq {
 			inhibitedBy = append(inhibitedBy, inhibitedByFP.String())
 			span.AddEvent("alert inhibited",
 				trace.WithAttributes(
@@ -228,7 +262,7 @@ func (ih *Inhibitor) mutes(ctx context.Context, lset labelset.LabelSet, target *
 			)
 
 			if target != nil {
-				ih.recorder.RecordInhibition(ctx, r.observation, source, target, inhibitedByFP, fp)
+				ih.recorder.RecordInhibition(ctx, r.observation, sourceAlert, target, inhibitedByFP, fp)
 			}
 			return true
 		}
@@ -244,6 +278,7 @@ func (ih *Inhibitor) mutes(ctx context.Context, lset labelset.LabelSet, target *
 // from sending notifications if their meaning is logically a subset of a
 // higher-level alert.
 type InhibitRule struct {
+	unknown unresolvedRule
 	// Name is an optional name for the inhibition rule.
 	Name string
 	// The set of Filters which define the group of source alerts (which inhibit
@@ -329,7 +364,17 @@ func NewInhibitRule(cr amcommoncfg.InhibitRule) *InhibitRule {
 // is returned. If excludeTwoSidedMatch is true, alerts that match both the
 // source and the target side of the rule are disregarded.
 func (r *InhibitRule) hasEqual(lset model.LabelSet, excludeTwoSidedMatch bool, now time.Time) (model.Fingerprint, bool) {
-	return r.cache.find(lset, now, func(a *alert.Alert) bool {
-		return !excludeTwoSidedMatch || !r.TargetMatchers.Matches(a.Labels)
+	return r.findEqual(lset, excludeTwoSidedMatch, now, nil)
+}
+
+func (r *InhibitRule) findEqual(lset model.LabelSet, excludeTwoSidedMatch bool, now time.Time, source *model.Fingerprint) (model.Fingerprint, bool) {
+	fp, _, ok := r.findEqualSelected(lset, excludeTwoSidedMatch, now, source)
+	return fp, ok
+}
+
+// findEqualSelected also returns the selected cached source alert for observations.
+func (r *InhibitRule) findEqualSelected(lset model.LabelSet, excludeTwoSidedMatch bool, now time.Time, source *model.Fingerprint) (model.Fingerprint, *alert.Alert, bool) {
+	return r.cache.findSelected(lset, now, func(fp model.Fingerprint, a *alert.Alert) bool {
+		return (source == nil || fp != *source) && (!excludeTwoSidedMatch || !r.TargetMatchers.Matches(a.Labels))
 	})
 }

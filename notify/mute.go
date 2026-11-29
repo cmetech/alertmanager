@@ -91,15 +91,13 @@ func (n *MuteStage) Exec(ctx context.Context, logger *slog.Logger, alerts ...*al
 	for _, a := range alerts {
 		// TODO(fabxc): increment total alerts counter.
 		// Do not send the alert if muted.
-		var isMuted bool
-		if full, ok := n.muter.(interface {
-			MutesAlert(context.Context, *alert.Alert) bool
-		}); ok {
-			isMuted = full.MutesAlert(ctx, a)
+		var suppress bool
+		if ih, ok := n.muter.(*inhibit.Inhibitor); ok {
+			suppress = ih.MutesAlert(ctx, a)
 		} else {
-			isMuted = n.muter.Mutes(ctx, a.LabelSet())
+			suppress = n.muter.Mutes(ctx, a.LabelSet())
 		}
-		if isMuted {
+		if suppress {
 			muted = append(muted, a)
 		} else {
 			filtered = append(filtered, a)

@@ -42,6 +42,7 @@ type Alerts struct {
 	sync.Mutex
 	alerts        map[model.Fingerprint]*alert.Alert
 	gcCallback    func([]*alert.Alert)
+	gcRetain      func(*alert.Alert) bool
 	limits        map[string]*limit.Bucket[model.Fingerprint]
 	perAlertLimit int
 	destroyed     bool
@@ -75,6 +76,15 @@ func (a *Alerts) SetGCCallback(cb func([]*alert.Alert)) {
 	defer a.Unlock()
 
 	a.gcCallback = cb
+}
+
+// SetGCRetain installs a predicate that keeps a resolved alert past GC while
+// it returns true. It runs under the store lock.
+func (a *Alerts) SetGCRetain(keep func(*alert.Alert) bool) {
+	a.Lock()
+	defer a.Unlock()
+
+	a.gcRetain = keep
 }
 
 // Run starts the GC loop. The interval must be greater than zero; if not, the function will panic.
@@ -113,7 +123,7 @@ func (a *Alerts) gcAlerts() (deleted []*alert.Alert) {
 	a.Lock()
 	defer a.Unlock()
 	for fp, alrt := range a.alerts {
-		if alrt.Resolved() {
+		if alrt.Resolved() && (alrt.ManualEpisode == "" || alrt.ManualTerminal) && (a.gcRetain == nil || !a.gcRetain(alrt)) {
 			deleted = append(deleted, alrt)
 			delete(a.alerts, fp)
 		}
@@ -163,7 +173,7 @@ func (a *Alerts) SetUnlessObsoleteResolved(alrt *alert.Alert) (bool, error) {
 	if a.destroyed {
 		return false, ErrDestroyed
 	}
-	if current, ok := a.alerts[alrt.Fingerprint()]; ok &&
+	if current, ok := a.alerts[alrt.ProviderSource().Fingerprint()]; ok &&
 		!alrt.Timeout && alrt.Resolved() && alrt.EndsAt.Before(current.StartsAt) {
 		return false, nil
 	}
@@ -177,7 +187,7 @@ func (a *Alerts) setLocked(alrt *alert.Alert) error {
 		return ErrDestroyed
 	}
 
-	fp := alrt.Fingerprint()
+	fp := alrt.ProviderSource().Fingerprint()
 	name := alrt.Name()
 
 	// Apply per alert limits if necessary
@@ -196,13 +206,28 @@ func (a *Alerts) setLocked(alrt *alert.Alert) error {
 	return nil
 }
 
+// DeleteExact removes an identical member and retires an empty group store.
+func (a *Alerts) DeleteExact(member *alert.Alert) bool {
+	a.Lock()
+	defer a.Unlock()
+	fp := member.ProviderSource().Fingerprint()
+	if a.alerts[fp] != member {
+		return false
+	}
+	delete(a.alerts, fp)
+	if len(a.alerts) == 0 {
+		a.destroyed = true
+	}
+	return true
+}
+
 // DeleteIfNotModified deletes the slice of Alerts from the store if not
 // modified.
 func (a *Alerts) DeleteIfNotModified(alerts alert.AlertSlice, destroyIfEmpty bool) error {
 	a.Lock()
 	defer a.Unlock()
 	for _, alrt := range alerts {
-		fp := alrt.Fingerprint()
+		fp := alrt.ProviderSource().Fingerprint()
 		if other, ok := a.alerts[fp]; ok && alrt.UpdatedAt.Equal(other.UpdatedAt) {
 			delete(a.alerts, fp)
 		}
@@ -251,4 +276,42 @@ func (a *Alerts) Len() int {
 	defer a.Unlock()
 
 	return len(a.alerts)
+}
+
+// SetBatch validates the final reservation after all stores and quotas are locked.
+// The caller validates provenance and supplies retirements before the new firing.
+func (a *Alerts) SetBatch(changes []*alert.Alert, validate func() error) error {
+	a.Lock()
+	defer a.Unlock()
+	if a.destroyed {
+		return ErrDestroyed
+	}
+	staged := make(map[string]*limit.Bucket[model.Fingerprint])
+	if a.perAlertLimit > 0 {
+		for _, change := range changes {
+			name := change.Name()
+			bucket := staged[name]
+			if bucket == nil {
+				if existing := a.limits[name]; existing != nil {
+					bucket = existing.Clone()
+				} else {
+					bucket = limit.NewBucket[model.Fingerprint](a.perAlertLimit)
+				}
+				staged[name] = bucket
+			}
+			if !bucket.Upsert(change.Fingerprint(), change.EndsAt) {
+				return ErrLimited
+			}
+		}
+	}
+	if err := validate(); err != nil {
+		return err
+	}
+	for name, bucket := range staged {
+		a.limits[name] = bucket
+	}
+	for _, change := range changes {
+		a.alerts[change.Fingerprint()] = change
+	}
+	return nil
 }

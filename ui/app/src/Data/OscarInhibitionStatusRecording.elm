@@ -64,13 +64,13 @@ decoder =
 encoder : OscarInhibitionStatusRecording -> Encode.Value
 encoder model =
     Encode.object
-        [ ( "recovered_at", Maybe.withDefault Encode.null (Maybe.map Encode.string) model.recoveredAt )
+        [ ( "recovered_at", (Maybe.withDefault Encode.null << Maybe.map Encode.string) model.recoveredAt )
         , ( "admitted", Maybe.withDefault Encode.null (Maybe.map Encode.int model.admitted) )
         , ( "cache_bypasses", Maybe.withDefault Encode.null (Maybe.map Encode.int model.cacheBypasses) )
         , ( "sink_initialized", Maybe.withDefault Encode.null (Maybe.map Encode.bool model.sinkInitialized) )
-        , ( "last_successful_receipt", Maybe.withDefault Encode.null (Maybe.map Encode.string) model.lastSuccessfulReceipt )
+        , ( "last_successful_receipt", (Maybe.withDefault Encode.null << Maybe.map Encode.string) model.lastSuccessfulReceipt )
         , ( "interest_active", Maybe.withDefault Encode.null (Maybe.map Encode.bool model.interestActive) )
-        , ( "problem_since", Maybe.withDefault Encode.null (Maybe.map Encode.string) model.problemSince )
+        , ( "problem_since", (Maybe.withDefault Encode.null << Maybe.map Encode.string) model.problemSince )
         , ( "capture_drops", Maybe.withDefault Encode.null (Maybe.map Encode.int model.captureDrops) )
         , ( "queue_length", Maybe.withDefault Encode.null (Maybe.map Encode.int model.queueLength) )
         , ( "flag_enabled", Maybe.withDefault Encode.null (Maybe.map Encode.bool model.flagEnabled) )
