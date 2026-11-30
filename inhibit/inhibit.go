@@ -219,7 +219,13 @@ func (ih *Inhibitor) MutesSource(ctx context.Context, lset labelset.LabelSet, so
 
 // MutesAlert shares the native decision and records the full occurrence only on notification evaluation.
 func (ih *Inhibitor) MutesAlert(ctx context.Context, a *alert.Alert) bool {
-	return ih.mutes(ctx, a.LabelSet(), a.ProviderSource().Fingerprint(), a)
+	return ih.MutesView(ctx, a, a.ProviderSource().Fingerprint())
+}
+
+// MutesView decides a native dispatch view of provider member source and
+// records a hold under the provider identity, as MutesAlert does.
+func (ih *Inhibitor) MutesView(ctx context.Context, view *alert.Alert, source model.Fingerprint) bool {
+	return ih.mutes(ctx, view.LabelSet(), source, view)
 }
 
 func (ih *Inhibitor) mutes(ctx context.Context, lset labelset.LabelSet, source model.Fingerprint, target *alert.Alert) bool {
@@ -262,7 +268,8 @@ func (ih *Inhibitor) mutes(ctx context.Context, lset labelset.LabelSet, source m
 			)
 
 			if target != nil {
-				ih.recorder.RecordInhibition(ctx, r.observation, sourceAlert, target, inhibitedByFP, fp)
+				// OSCAR binds the child by its provider fingerprint, not an effective view's.
+				ih.recorder.RecordInhibition(ctx, r.observation, sourceAlert, target, inhibitedByFP, source)
 			}
 			return true
 		}
