@@ -1257,7 +1257,7 @@ func TestOscarActionIncompleteMembershipResumesAfterIntermediateFailure(t *testi
 		key, _ := args["after_key"].(string)
 		cursors = append(cursors, key)
 		if key == "" {
-			keys := make([]string, 64)
+			keys := make([]string, 100)
 			for i := range keys {
 				keys[i] = fmt.Sprintf("%016x", i+1)
 			}
@@ -1267,17 +1267,17 @@ func TestOscarActionIncompleteMembershipResumesAfterIntermediateFailure(t *testi
 		if len(cursors) == 2 {
 			return unavailable
 		}
-		*out.(*[]string) = []string{"0000000000000041"}
+		*out.(*[]string) = []string{"0000000000000065"}
 		return nil
 	}), testActionDispatch{})
 	o.lease = actionLease{Epoch: 2, ExpiresAt: time.Now().Add(time.Hour)}
-	require.Error(t, o.recoverEpisodes(t.Context(), o.lease.Epoch))
-	require.False(t, o.ready())
+	// OSC-398: one call reads pages back to back until a page fails; the next resumes
+	// after the last accepted key.
 	require.Error(t, o.recoverEpisodes(t.Context(), o.lease.Epoch))
 	require.False(t, o.ready())
 	require.NoError(t, o.recoverEpisodes(t.Context(), o.lease.Epoch))
 	require.Equal(t, 1, activePages)
-	require.Equal(t, []string{"", "0000000000000040", "0000000000000040"}, cursors)
+	require.Equal(t, []string{"", "0000000000000064", "0000000000000064"}, cursors)
 }
 
 func TestOscarActionBootEpochSwapAfterRestoringFiringSlot(t *testing.T) {
@@ -1302,7 +1302,7 @@ func TestOscarActionBootEpochSwapAfterRestoringFiringSlot(t *testing.T) {
 			*out.(*[]EpisodeProjection) = rows
 		case "membership":
 			if owner.lease.Epoch == 1 && args["after_key"] == nil {
-				keys := make([]string, 64)
+				keys := make([]string, 100)
 				for i := range keys {
 					keys[i] = fmt.Sprintf("%016x", i+1)
 				}
