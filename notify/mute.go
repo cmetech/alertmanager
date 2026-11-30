@@ -93,7 +93,7 @@ func (n *MuteStage) Exec(ctx context.Context, logger *slog.Logger, alerts ...*al
 		// Do not send the alert if muted.
 		var suppress bool
 		if ih, ok := n.muter.(*inhibit.Inhibitor); ok {
-			suppress = ih.MutesSource(ctx, a.LabelSet(), a.ProviderSource().Fingerprint())
+			suppress = ih.MutesAlert(ctx, a)
 		} else {
 			suppress = n.muter.Mutes(ctx, a.LabelSet())
 		}
