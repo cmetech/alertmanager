@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ type heldNative struct {
 	j       *recoveryFixture
 }
 
-func startHeldNative(t *testing.T, stuck func(*alert.Alert) bool) *heldNative {
+func startHeldNative(t *testing.T, stuck func(*alert.Alert) bool, logger *slog.Logger) *heldNative {
 	t.Helper()
 	r := newTestReloader(t)
 	t.Cleanup(func() { _ = r.stop() })
@@ -48,11 +49,14 @@ func startHeldNative(t *testing.T, stuck func(*alert.Alert) bool) *heldNative {
 		}
 		return nil, nil
 	}}
-	h.actions = newNativeActions(nil, nil, r.logger)
+	if logger == nil {
+		logger = r.logger
+	}
+	h.actions = newNativeActions(nil, nil, logger)
 	registerLedgerMetrics(h.reg, h.actions)
 	r.actions = h.actions
 	require.NoError(t, h.actions.Bind(h.j))
-	cfg, err := config.Load("route:\n  receiver: team\n  group_wait: 1h\nreceivers:\n- name: team\n  webhook_configs:\n  - url: http://127.0.0.1:1/never\n")
+	cfg, err := config.Load("route:\n  receiver: team\n  group_wait: 1h\nreceivers:\n- name: team\n  webhook_configs:\n  - url: http://127.0.0.1:1/never\ninhibit_rules:\n- source_matchers: ['alertname=Src']\n  target_matchers: ['alertname=Tgt']\n")
 	require.NoError(t, err)
 	require.NoError(t, r.reload(cfg))
 	h.j.epoch.Store(1)
@@ -102,7 +106,7 @@ func (h *heldNative) installed(s *alert.Alert) func() bool {
 func TestOscarReconciliationHoldAC1Metrics(t *testing.T) {
 	stuck := heldSource("Stuck")
 	var clear atomic.Bool
-	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Stuck" && !clear.Load() })
+	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Stuck" && !clear.Load() }, nil)
 	h.actions.ObserveSource("", stuck, false, true)
 	require.Eventually(t, func() bool { return h.gauge() == 1 }, 5*time.Second, time.Millisecond)
 	require.GreaterOrEqual(t, testutil.ToFloat64(h.actions.ledgerMetrics.holds.WithLabelValues("ACTION_RECONCILIATION_REQUIRED")), 1.0)
@@ -140,12 +144,12 @@ func TestOscarReconciliationHoldAC3Backoff(t *testing.T) {
 		a.mu.Unlock()
 		require.InDelta(t, want, got, float64(50*time.Millisecond))
 	}
-	require.Equal(t, 1, a.held, "a held alert is counted once")
+	require.Len(t, a.held, 1, "a held alert is counted once")
 	require.Len(t, g.queued, 1)
 	a.mu.Lock()
 	a.releaseLocked(r)
 	a.mu.Unlock()
-	require.Zero(t, a.held)
+	require.Empty(t, a.held)
 	require.Zero(t, r.backoff, "the next hold starts at 1 s again")
 }
 
@@ -154,7 +158,7 @@ func TestOscarReconciliationHoldAC3Backoff(t *testing.T) {
 func TestOscarReconciliationHoldAC3QueueAndRecovery(t *testing.T) {
 	stuck := heldSource("Stuck")
 	var clear atomic.Bool
-	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Stuck" && !clear.Load() })
+	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Stuck" && !clear.Load() }, nil)
 	h.actions.ObserveSource("", stuck, false, true)
 	require.Eventually(t, h.isHeld(stuck), 5*time.Second, time.Millisecond)
 	h.actions.mu.Lock()
@@ -177,7 +181,7 @@ func TestOscarReconciliationHoldAC3QueueAndRecovery(t *testing.T) {
 // queue keep their backoff through rescans.
 func TestOscarReconciliationHoldAC3Rescan(t *testing.T) {
 	var calls atomic.Int64
-	h := startHeldNative(t, func(s *alert.Alert) bool { calls.Add(1); return true })
+	h := startHeldNative(t, func(s *alert.Alert) bool { calls.Add(1); return true }, nil)
 	sources := make([]*alert.Alert, 300)
 	for i := range sources {
 		sources[i] = heldSource(fmt.Sprintf("Stuck%03d", i))
@@ -200,7 +204,7 @@ func TestOscarReconciliationHoldAC3Rescan(t *testing.T) {
 func TestOscarReconciliationHoldAC3NewEpoch(t *testing.T) {
 	stuck := heldSource("Stuck")
 	var clear atomic.Bool
-	h := startHeldNative(t, func(s *alert.Alert) bool { return s == stuck && !clear.Load() })
+	h := startHeldNative(t, func(s *alert.Alert) bool { return s == stuck && !clear.Load() }, nil)
 	h.actions.ObserveSource("", stuck, false, true)
 	require.Eventually(t, h.isHeld(stuck), 5*time.Second, time.Millisecond)
 	h.actions.mu.Lock()
@@ -251,54 +255,120 @@ func TestOscarReconciliationHoldAC2Warn(t *testing.T) {
 	require.Equal(t, "TIMEOUT", again[0]["reason"], "the reason label stays bounded")
 }
 
-// TestOscarReconciliationHoldAC4BriefHoldIsQuiet: a flush hold of an alert held
-// for less than one group interval logs at debug level; a longer one at error.
-func TestOscarReconciliationHoldAC4BriefHoldIsQuiet(t *testing.T) {
-	stuck := heldSource("Stuck")
-	h := startHeldNative(t, func(s *alert.Alert) bool { return s == stuck })
-	h.actions.ObserveSource("", stuck, false, true)
-	require.Eventually(t, h.isHeld(stuck), 5*time.Second, time.Millisecond)
-	g := h.actions.snapshot()
-	flush := func(s *alert.Alert) error {
-		m := s.NotificationCopy(time.Now())
-		ctx := notify.WithGroupInterval(g.dispatcher.SelectedContext(t.Context(), g.routes, m), time.Minute)
-		_, err := h.actions.prepare(ctx, g, "team", "webhook", 0, []*alert.Alert{m}, func([]*alert.Alert) bool { return true })
-		return err
-	}
-	err := flush(stuck)
-	require.ErrorIs(t, err, actionHeld)
-	require.EqualError(t, err, "ACTION_RECONCILIATION_REQUIRED")
-	require.Equal(t, slog.LevelDebug, notify.FailureLevel(t.Context(), err), "a hold younger than one group interval")
-	h.backdate(stuck, 2*time.Minute)
-	require.Equal(t, slog.LevelError, notify.FailureLevel(t.Context(), flush(stuck)), "a hold older than one group interval")
-
-	// A re-send installed while the group still holds the previous member.
-	routine := heldSource("Routine")
-	h.actions.ObserveSource("", routine, false, true)
-	require.Eventually(t, h.installed(routine), 5*time.Second, time.Millisecond)
-	h.actions.ObserveSource("", heldSource("Routine"), false, false)
-	err = flush(routine)
-	require.ErrorIs(t, err, actionHeld)
-	require.Equal(t, slog.LevelDebug, notify.FailureLevel(t.Context(), err), "a stale member of a re-sent alert")
+// lockedBuffer collects log output written by the test and the recovery worker.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
 }
 
-// TestOscarReconciliationHoldAC4Unclassified: without a lease nothing is
-// classified; the first flush starts the hold, so a later flush logs at error
-// and the alert is counted as held.
-func TestOscarReconciliationHoldAC4Unclassified(t *testing.T) {
-	h := startHeldNative(t, func(*alert.Alert) bool { return false })
-	h.j.epoch.Store(0)
-	waiting := heldSource("Waiting")
-	h.actions.ObserveSource("", waiting, false, true)
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) count(s string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Count(b.buf.String(), s)
+}
+
+func (h *heldNative) flush(s *alert.Alert) error {
 	g := h.actions.snapshot()
-	m := waiting.NotificationCopy(time.Now())
-	ctx := notify.WithGroupInterval(g.dispatcher.SelectedContext(t.Context(), g.routes, m), time.Minute)
-	flush := func() error {
-		_, err := h.actions.prepare(ctx, g, "team", "webhook", 0, []*alert.Alert{m}, func([]*alert.Alert) bool { return true })
-		return err
+	m := s.NotificationCopy(time.Now())
+	ctx := notify.WithGroupInterval(g.dispatcher.SelectedContext(h.t.Context(), g.routes, m), time.Minute)
+	_, err := h.actions.prepare(ctx, g, "team", "webhook", 0, []*alert.Alert{m}, func([]*alert.Alert) bool { return true })
+	return err
+}
+
+// warnings counts the hold WARN lines for s.
+func warnings(logs *lockedBuffer, s *alert.Alert) int {
+	return logs.count(`"level":"WARN","msg":"Native alert held for reconciliation","fingerprint":"` + s.Fingerprint().String())
+}
+
+// flushesAtDebug flushes s n times and requires each failure to be a hold
+// logged at debug level.
+func (h *heldNative) flushesAtDebug(s *alert.Alert, n int) {
+	for range n {
+		err := h.flush(s)
+		require.ErrorIs(h.t, err, actionHeld)
+		require.EqualError(h.t, err, "ACTION_RECONCILIATION_REQUIRED")
+		require.Equal(h.t, slog.LevelDebug, notify.FailureLevel(h.t.Context(), err), "no per-flush error line")
 	}
-	require.Equal(t, slog.LevelDebug, notify.FailureLevel(t.Context(), flush()))
-	require.InDelta(t, 1, h.gauge(), 0)
-	h.backdate(waiting, 2*time.Minute)
-	require.Equal(t, slog.LevelError, notify.FailureLevel(t.Context(), flush()))
+}
+
+// TestOscarReconciliationHoldAC4StuckAlertLogsOnlyWarn: however long a re-sent
+// alert stays unclassified, the flushes of its group copy fail at debug level.
+// The per-alert WARN, at most one per 10 minutes after 5 minutes, is the only
+// operator line.
+func TestOscarReconciliationHoldAC4StuckAlertLogsOnlyWarn(t *testing.T) {
+	var logs lockedBuffer
+	var failing atomic.Bool
+	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Stuck" && failing.Load() }, slog.New(slog.NewJSONHandler(&logs, nil)))
+	routed := heldSource("Stuck")
+	h.actions.ObserveSource("", routed, false, true)
+	require.Eventually(t, h.installed(routed), 5*time.Second, time.Millisecond)
+	failing.Store(true)
+	h.actions.ObserveSource("", heldSource("Stuck"), false, true) // The re-send stays unclassified.
+	require.Eventually(t, h.isHeld(routed), 5*time.Second, time.Millisecond)
+	h.flushesAtDebug(routed, 20)
+	require.Zero(t, warnings(&logs, routed), "no warning within 5 minutes")
+	h.backdate(routed, 6*time.Minute)
+	h.flushesAtDebug(routed, 50)
+	require.Equal(t, 1, warnings(&logs, routed), "one warning per 10 minutes")
+	h.actions.mu.Lock()
+	h.actions.residents[residentKey("", routed)].warned = time.Now().Add(-10 * time.Minute)
+	h.actions.mu.Unlock()
+	h.flushesAtDebug(routed, 50)
+	require.Equal(t, 2, warnings(&logs, routed), "the next warning 10 minutes later")
+	require.Zero(t, logs.count(`"level":"ERROR"`))
+}
+
+// TestOscarReconciliationHoldAC4InstalledHoldsAreTracked: a flush hold of an
+// installed alert (an inhibition dependency on an unclassified source, a lost
+// lease) is counted and warned about like any hold, and logged at debug level.
+// It ends two group intervals after the last flush that met it.
+func TestOscarReconciliationHoldAC4InstalledHoldsAreTracked(t *testing.T) {
+	var logs lockedBuffer
+	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Src" }, slog.New(slog.NewJSONHandler(&logs, nil)))
+	target := heldSource("Tgt")
+	h.actions.ObserveSource("", target, false, true)
+	require.Eventually(t, h.installed(target), 5*time.Second, time.Millisecond)
+	require.NoError(t, h.flush(target), "deliverable while no source is unclassified")
+
+	source := heldSource("Src")
+	h.actions.ObserveSource("", source, false, true)
+	require.Eventually(t, h.isHeld(source), 5*time.Second, time.Millisecond)
+	h.flushesAtDebug(target, 1)
+	require.InDelta(t, 2, h.gauge(), 0, "the source and its dependent target")
+	h.backdate(target, 6*time.Minute)
+	h.flushesAtDebug(target, 20)
+	require.Equal(t, 1, warnings(&logs, target))
+
+	h.actions.mu.Lock()
+	h.actions.residents[residentKey("", target)].heldUntil = time.Now().Add(-time.Second)
+	h.actions.mu.Unlock()
+	require.InDelta(t, 1, h.gauge(), 0, "the target's hold ended two group intervals after its last flush")
+
+	// A lost lease holds an installed alert the same way.
+	lease := heldSource("Lease")
+	h.actions.ObserveSource("", lease, false, true)
+	require.Eventually(t, h.installed(lease), 5*time.Second, time.Millisecond)
+	h.j.epoch.Store(0)
+	h.flushesAtDebug(lease, 1)
+	require.True(t, h.isHeld(lease)())
+	require.Zero(t, logs.count(`"level":"ERROR"`))
+}
+
+// TestOscarReconciliationHoldAC4OtherFailuresStayLoud: backoff, timeouts and
+// unavailability are not reconciliation holds; they keep their error level.
+func TestOscarReconciliationHoldAC4OtherFailuresStayLoud(t *testing.T) {
+	h := startHeldNative(t, func(*alert.Alert) bool { return false }, nil)
+	s := heldSource("Installed")
+	h.actions.ObserveSource("", s, false, true)
+	require.Eventually(t, h.installed(s), 5*time.Second, time.Millisecond)
+	for _, err := range []error{errRetryBackoff, context.DeadlineExceeded, errors.New("NATIVE_UNAVAILABLE"), errors.Join(actionHeld, errRetryBackoff)} {
+		require.False(t, h.actions.trackHold(t.Context(), s, err), err.Error())
+	}
+	require.Zero(t, h.gauge())
 }

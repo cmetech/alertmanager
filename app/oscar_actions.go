@@ -91,12 +91,12 @@ type nativeActions struct {
 	ledgerMetrics        *ledgerMetrics
 	key                  []byte
 	logger               *slog.Logger
-	countHeld            func(error, bool) // journal metrics; nil when unbound
-	held                 int               // residents held for reconciliation
+	countHeld            func(error, bool)            // journal metrics; nil when unbound
+	held                 map[*actionResident]struct{} // residents held for reconciliation
 }
 
 func newNativeActions(read func(string, string, func(*alert.Alert)), key []byte, logger *slog.Logger) *nativeActions {
-	return &nativeActions{residents: make(map[string]*actionResident), version: nativeDispatchVersion, read: read, key: key, logger: logger, sources: make(map[model.Fingerprint]publishedMember), episodes: make(map[string]publishedMember), pending: make(map[string]bool)}
+	return &nativeActions{residents: make(map[string]*actionResident), version: nativeDispatchVersion, read: read, key: key, logger: logger, sources: make(map[model.Fingerprint]publishedMember), episodes: make(map[string]publishedMember), pending: make(map[string]bool), held: make(map[*actionResident]struct{})}
 }
 
 func (a *nativeActions) Bind(j v2.ActionJournal) error {
@@ -608,6 +608,9 @@ func (a *nativeActions) prepare(ctx context.Context, g *actionGraph, receiver, n
 	var held, backoff error
 	var heldResolved bool
 	hold := func(m *alert.Alert, err error) {
+		if a.trackHold(ctx, m.ProviderSource(), err) {
+			err = notify.Quiet(err) // The held gauge and WARN cover it; logged at debug level unless another failure joins it.
+		}
 		held = errors.Join(held, err)
 		heldResolved = heldResolved || m.Resolved()
 		if a.countHeld != nil {
@@ -629,11 +632,7 @@ func (a *nativeActions) prepare(ctx context.Context, g *actionGraph, receiver, n
 			continue
 		}
 		if !g.checkViews(ctx, source, []*alert.Alert{m, source}) {
-			if a.briefHold(ctx, source) {
-				hold(m, notify.Quiet(actionHeld)) // Logged at debug level unless another failure joins it.
-			} else {
-				hold(m, actionHeld)
-			}
+			hold(m, actionHeld)
 			continue
 		}
 		var p *v2.EpisodeProjection

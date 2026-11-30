@@ -1,20 +1,23 @@
 ## Unreleased — Show alerts held for reconciliation and log routine holds at debug level (OSC-403)
 
-- Added: `alertmanager_oscar_native_reconciliation_held` (alerts whose native classification failed,
-  or that a group flush found still unclassified) and `alertmanager_oscar_native_reconciliation_holds_total{reason}` (each
-  failed classification, by the bounded reason code also used by `held_total`).
+- Added: `alertmanager_oscar_native_reconciliation_held` (alerts currently held for reconciliation)
+  and `alertmanager_oscar_native_reconciliation_holds_total{reason}` (each hold decision: a failed
+  classification or a held flush, by the bounded reason code also used by `held_total`).
 - Added: an alert held for more than 5 minutes logs one WARN per 10 minutes, `Native alert held for
   reconciliation`, with `fingerprint`, `reason` and `age`. A hold starts at the first failed
-  classification, or at the first group flush that meets the alert still unclassified (for example
-  while the OSCAR lease is lost).
+  classification, or at the first group flush held with `ACTION_RECONCILIATION_REQUIRED` for that
+  alert: its re-send is not yet classified, it depends on an inhibiting alert that is not yet
+  classified, the lease or configuration graph is not current, its group copy is stale, or OSCAR
+  refused it. An unclassified alert stays held until it is classified; any other hold ends two
+  `group_interval`s after the last flush that met it.
 - Changed: a held alert is retried 1 s after the first failure, then after 2, 4, 8 and 16 s and at
   most every 30 s, instead of every second forever. A re-send, an OSCAR publication or a new lease
   epoch still reclassifies or installs it at once. A backed-off alert no longer delays other alerts
   waiting for classification, and a queue-overflow rescan keeps each alert's backoff.
-- Changed: a group flush that fails only because its alerts are briefly held (held for less than
-  one `group_interval`, or a re-sent alert whose group has not yet received the new copy) logs
-  `Notify failed` and `Notify for alerts failed` at DEBUG instead of ERROR. A hold that lasts
-  longer, and every other failure, still logs at ERROR.
+- Changed: a group flush that fails only on such holds logs `Notify failed` and `Notify for alerts
+  failed` at DEBUG instead of ERROR, however long the hold lasts, so a stuck alert logs one WARN per
+  10 minutes instead of an ERROR every flush. A flush where any other failure (retry backoff, a
+  timeout, OSCAR unavailable) joins the hold still logs at ERROR.
 - No wire, configuration or journal change. Rollback: the previous native image.
 
 ## Unreleased — Ordinary re-sends after a native restart keep their open episode (OSC-401)

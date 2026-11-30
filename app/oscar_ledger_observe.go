@@ -38,12 +38,8 @@ func registerLedgerMetrics(reg prometheus.Registerer, a *nativeActions) {
 	}
 	f.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "alertmanager_oscar_native_reconciliation_held",
-		Help: "Alerts currently held for reconciliation: their native classification failed, or a group flush found them still unclassified.",
-	}, func() float64 {
-		a.mu.RLock()
-		defer a.mu.RUnlock()
-		return float64(a.held)
-	})
+		Help: "Alerts currently held for reconciliation: a native classification failed, or a group flush held them (unclassified, inhibition dependency, lease not current, journal refusal).",
+	}, func() float64 { return float64(a.heldCount()) })
 	f.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "alertmanager_oscar_native_ledger_entries",
 		Help: "Entries in the delivery ledger of the current configuration graph.",
