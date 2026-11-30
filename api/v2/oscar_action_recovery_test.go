@@ -306,3 +306,35 @@ func TestOscarActionRecoveryEpochSwapMidKeyScan(t *testing.T) {
 	require.Equal(t, "", (*cursors)[3], "the new epoch starts its own scan")
 	require.Len(t, *cursors, 3+11)
 }
+
+// AC-5: completion is logged once, only when recovery is published, even when the
+// operation page fails or the lease lapses after the last key page.
+func TestOscarActionRecoveryLogsCompletionOnceWhenReady(t *testing.T) {
+	t.Parallel()
+	f := &journalFixture{keys: 250}
+	var o *nativeActionOwner
+	failed := false
+	o = newNativeActionOwner(defaultActionAuthority, actionRPCFunc(func(ctx context.Context, cmd string, args map[string]any, out any) error {
+		if args["projection"] == "operations" && !failed {
+			failed = true
+			o.mu.Lock()
+			o.lease.ExpiresAt = time.Time{}
+			o.mu.Unlock()
+			return unavailable
+		}
+		return f.call(ctx, cmd, args, out)
+	}), testActionDispatch{})
+	var logs syncBuffer
+	o.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	o.lease = actionLease{Epoch: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	require.Error(t, o.recoverAuthority(t.Context(), 1))
+	require.False(t, o.ready())
+	require.NotContains(t, logs.String(), "native action recovery complete", "nothing is published yet")
+	o.lease.ExpiresAt = time.Now().Add(time.Hour) // the same epoch is reacquired
+	require.NoError(t, o.recoverAuthority(t.Context(), 1))
+	require.True(t, o.ready())
+	o.recovered = false // a same-epoch re-recovery, e.g. after a rejected renewal
+	require.NoError(t, o.recoverAuthority(t.Context(), 1))
+	require.Equal(t, 1, strings.Count(logs.String(), "native action recovery complete"))
+	require.Contains(t, logs.String(), `msg="native action recovery complete" epoch=1 pages=4 keys=250`)
+}
