@@ -531,7 +531,7 @@ func (o *nativeActionOwner) InspectOrdinary(ctx context.Context, source *alert.A
 		return nil, nil, reconcile
 	}
 	if !tracked && !negative {
-		p, err := o.ClassifyResident(ctx, epoch, source)
+		p, err := o.ClassifyResident(context.WithValue(ctx, noStartAdoptionKey{}, true), epoch, source)
 		if err != nil {
 			return nil, nil, err
 		}

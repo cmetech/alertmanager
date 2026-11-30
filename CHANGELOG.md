@@ -7,9 +7,11 @@
   the journal episode's start for such a re-send (a firing report at or after it; a resolve at or
   after its millisecond truncation, including start=end clears) and delivers it as that episode.
   Reports, clears and re-fires queued during boot recovery apply in order to that episode, and a
-  clear that carries the millisecond start read back from the API or History resolves it.
-- Unchanged: an earlier start, a closed episode, signed conversion, managed-receiver and manual
-  sources keep exact identity. A problem that cleared and re-fired while native was down, with the
+  clear that carries the millisecond start read back from the API or History resolves it. A
+  repeated clear with a later start after the episode resolved replays that closure instead of
+  being held.
+- Unchanged: an earlier start (including a firing re-send at the millisecond-truncated start), a
+  closed episode, signed conversion, managed-receiver and manual sources keep exact identity. A problem that cleared and re-fired while native was down, with the
   clear lost, continues as one episode, as upstream merging does while an alert is resident.
 - No wire, configuration or journal change. Rollback: the previous native image.
 
