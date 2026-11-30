@@ -49,10 +49,13 @@ worker then replaces the exact provider member with a copy carrying the
 journal start, the start a resident merge would have kept, and the exact rules
 publish the copy. Dispatch-path classification never replaces a member. An
 earlier firing start, a closed episode, signed conversion, managed and manual
-sources keep exact identity. A problem that cleared and re-fired while native
-was down, with the clear lost, continues the open episode; the journal's
-absent-episode expiry bounds this to episodes native showed within the last
-hour.
+sources keep exact identity. Accepted trade-off: a problem that cleared and
+re-fired while native was down, with the clear lost, continues the open
+episode, so History keeps one record and no second fired action runs. This is
+not bounded in wall-clock time. The journal's absent-episode expiry counts only
+while native holds a live lease and restarts its clock when OSCAR restarts, so
+after an outage of any length a re-fire within the first hour of native uptime
+merges into the episode opened before the outage.
 
 Provider mutations synchronously retire the old proof. Graph and epoch checks
 fence stale subscribers, blocked lookups and new provider entry. The worker

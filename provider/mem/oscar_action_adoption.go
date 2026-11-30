@@ -1,5 +1,15 @@
 // Copyright The Prometheus Authors
-// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
 package mem
 
@@ -14,8 +24,8 @@ import (
 // AdoptActionStart replaces the exact current ordinary member with a copy that
 // carries the native journal's start for the same open episode. It is what an
 // upstream merge would have kept had the earlier member still been resident.
-// It changes nothing if current is no longer the member, is owned, managed,
-// manual or signed, or would end before start. No I/O occurs.
+// It changes nothing if current is no longer the unowned member or would end
+// before start. The caller decides which members qualify. No I/O occurs.
 func (a *Alerts) AdoptActionStart(ctx context.Context, current *alert.Alert, start time.Time) {
 	stream := a.handoff.Load()
 	var messages []*provider.Alert
@@ -29,9 +39,7 @@ func (a *Alerts) AdoptActionStart(ctx context.Context, current *alert.Alert, sta
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
 	fp := current.Fingerprint()
-	if old, err := a.alerts.Get(fp); err != nil || old != current || a.owners[fp] != "" ||
-		current.ManagedReceiver || current.ManualEpisode != "" || current.Annotations[conversionAnnotation] != "" ||
-		current.StartsAt.Equal(start) || current.EndsAt.Before(start) {
+	if old, err := a.alerts.Get(fp); err != nil || old != current || a.owners[fp] != "" || current.EndsAt.Before(start) {
 		return
 	}
 	adopted := *current

@@ -30,8 +30,16 @@
   repeated clear with a later start after the episode resolved replays that closure instead of
   being held.
 - Unchanged: an earlier start (including a firing re-send at the millisecond-truncated start), a
-  closed episode, signed conversion, managed-receiver and manual sources keep exact identity. A problem that cleared and re-fired while native was down, with the
-  clear lost, continues as one episode, as upstream merging does while an alert is resident.
+  closed episode, signed conversion, managed-receiver and manual sources keep exact identity.
+- Accepted trade-off: a problem that cleared and re-fired while native was down, with the clear
+  lost, continues as one episode (one History record, no new ticket; the original stays open), as
+  upstream merging does while an alert is resident. This is not bounded in wall-clock time: OSCAR's
+  absent-episode expiry counts only while native holds a live lease and restarts its clock when
+  OSCAR restarts, so after an outage of any length a re-fire within the first hour of native uptime
+  merges into the episode opened before the outage.
+- Cost: once per affected fingerprint after a restart, adoption adds one provider store and a
+  hand-off drain (about 5 to 7 journal calls, including one firing lifecycle write), instead of one
+  `recover` call per second for up to an hour. The common path is unchanged.
 - No wire, configuration or journal change. Rollback: the previous native image.
 
 ## Unreleased — Back off the native operation recovery scan (OSC-174)
