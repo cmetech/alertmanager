@@ -677,7 +677,7 @@ func (o *nativeActionOwner) nextUpdate(prev EpisodeProjection, e actionEvent) (e
 			u.NativeVariant = v
 			u.ActiveSince = v.StartsAt
 			u.LifecycleSeq = 0
-		} else if _, ok := adoptedStart(prev, e.source, e.closed); !ok {
+		} else if adoptedStart(prev, e.source, e.closed).IsZero() {
 			return u, unverified
 		} else if u.State == "resolved" {
 			return u, nil // A repeated ordinary closure of this episode.
