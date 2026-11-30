@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/prometheus/alertmanager/alert"
 )
 
 // journalFixture serves a lease and a large retained membership the way OSCAR's
@@ -214,4 +216,33 @@ func TestOscarActionRecoveryScanDoesNotStarveRenewal(t *testing.T) {
 	require.ErrorIs(t, <-result, unavailable)
 	require.Equal(t, pages, f.pages.Load(), "no page is read after the lease lapsed")
 	require.False(t, o.ready())
+}
+
+// AC-3: a lapse while a firing-episode page is in flight fences that page's rows and
+// every later page; the per-page epoch check is the only fence in that loop.
+func TestOscarActionRecoveryFencesFiringPageAfterLapse(t *testing.T) {
+	t.Parallel()
+	var o *nativeActionOwner
+	var pages int
+	o = newNativeActionOwner(defaultActionAuthority, actionRPCFunc(func(_ context.Context, _ string, args map[string]any, out any) error {
+		require.Equal(t, "episodes", args["projection"], "no membership page after the lapse")
+		require.Zero(t, pages, "no page is read after the lease lapsed")
+		pages++
+		rows := make([]EpisodeProjection, 100)
+		for i := range rows {
+			rows[i] = EpisodeProjection{ID: fmt.Sprintf("00000000-0000-4000-8000-%012x", pages*1000+i), episodeUpdate: episodeUpdate{
+				EpisodeRef:    EpisodeRef{AuthorityID: defaultActionAuthority, EpisodeID: fmt.Sprintf("22222222-2222-4222-8222-%012x", pages*1000+i), Generation: 1, VariantRevision: 1},
+				NativeVariant: alert.NativeVariant{Fingerprint: fmt.Sprintf("%016x", pages*1000+i), StartsAt: "2026-11-30T00:00:00Z"}, ActiveSince: "2026-11-30T00:00:00Z", LifecycleSeq: 1, State: "firing", SourceSeverity: "major",
+			}}
+		}
+		*out.(*[]EpisodeProjection) = rows
+		o.mu.Lock()
+		o.lease.ExpiresAt = time.Time{}
+		o.mu.Unlock()
+		return nil
+	}), testActionDispatch{})
+	o.lease = actionLease{Epoch: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	require.ErrorIs(t, o.recoverEpisodes(t.Context(), 1), unavailable)
+	require.Equal(t, 1, pages)
+	require.Empty(t, o.byKey, "no row of the fenced page is restored")
 }

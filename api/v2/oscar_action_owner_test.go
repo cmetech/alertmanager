@@ -1336,7 +1336,6 @@ func TestOscarActionBootEpochSwapAfterRestoringFiringSlot(t *testing.T) {
 	slot := owner.slot(sourceKey("", source.Fingerprint().String()), false)
 	require.NotNil(t, slot)
 	require.Equal(t, "firing", slot.projection.State)
-	require.Error(t, owner.recoverAuthority(t.Context(), 1))
 	require.False(t, owner.ready())
 	before := pages
 	require.Error(t, owner.recoverAuthority(t.Context(), 1), "a turn already holding the old epoch cannot act for its replacement")
