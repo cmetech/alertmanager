@@ -594,7 +594,7 @@ func (a *Alerts) putLocked(ctx context.Context, messages *[]*provider.Alert, ale
 		}
 
 		if !existing {
-			a.recorder.RecordEvent(ctx, func() eventrecorder.EventData {
+			a.recorder.RecordTypedEvent(ctx, "alert_created", func() eventrecorder.EventData {
 				return eventrecorder.NewAlertCreatedEvent(alrt)
 			})
 		}

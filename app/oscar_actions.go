@@ -435,7 +435,7 @@ func (g *actionGraph) matchContacts(ctx context.Context, source, member *alert.A
 		if !available {
 			return nil, nil
 		}
-		if g.inhibitor.MutesSource(ctx, m.LabelSet(), source.Fingerprint()) || g.silencer.Mutes(ctx, m.LabelSet()) {
+		if g.inhibitor.MutesView(ctx, m, source.Fingerprint()) || g.silencer.Mutes(ctx, m.LabelSet()) {
 			return nil, nil
 		}
 	}
@@ -486,7 +486,7 @@ func (g *actionGraph) matchContacts(ctx context.Context, source, member *alert.A
 		return nil, actionHeld
 	}
 	for _, m := range labels {
-		if g.inhibitor.HasInhibitor(m.Labels, source.Fingerprint()) {
+		if g.inhibitor.HoldsView(ctx, m, source.Fingerprint()) {
 			return nil, nil
 		}
 	}
