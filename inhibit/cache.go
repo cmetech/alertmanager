@@ -83,14 +83,8 @@ func (c *cache) replace(fp model.Fingerprint, a *alert.Alert) {
 	set[fp] = struct{}{}
 }
 
-// find returns the fingerprint of a cached source alert that shares the equal
-// labels of lset, is active at now, and satisfies match.
-func (c *cache) find(lset model.LabelSet, now time.Time, match func(model.Fingerprint, *alert.Alert) bool) (model.Fingerprint, bool) {
-	fp, _, ok := c.findSelected(lset, now, match)
-	return fp, ok
-}
-
-// findSelected carries the exact selected immutable cached alert out of the same lookup.
+// findSelected returns the fingerprint and exact immutable cached source alert
+// that shares the equal labels of lset, is active at now, and satisfies match.
 func (c *cache) findSelected(lset model.LabelSet, now time.Time, match func(model.Fingerprint, *alert.Alert) bool) (model.Fingerprint, *alert.Alert, bool) {
 	eq := c.fingerprintEquals(lset)
 
