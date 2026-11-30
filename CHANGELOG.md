@@ -1,3 +1,17 @@
+## Unreleased — Native boot recovery reads its pages back to back (OSC-398)
+
+- Fixed: after a native restart, or a lease-epoch change such as an OSCAR middleware restart,
+  native hid and held every alert for 12–18 minutes. Boot recovery read one page of 64 retained
+  source keys per one-second tick; with about 54,000 keys that is about 870 s of waiting for about
+  30 s of journal work. Recovery now reads the pages back to back in one turn, 100 keys per page
+  (OSCAR's existing cap), so a restart recovers in about the lease wait plus the journal reads.
+- Unchanged: the epoch check on every page and every key, cursor fencing and resume after a failed
+  page, refusal of oversized, unordered or malformed pages, and complete recovery before entry.
+  Lease renewal keeps its own goroutine and connections.
+- Observability: one INFO line `native action recovery started` (epoch) and one
+  `native action recovery complete` (epoch, pages, episodes, keys, duration) per epoch.
+- No wire, configuration or journal change. Rollback: the previous native image.
+
 ## Unreleased — Back off the native operation recovery scan (OSC-174)
 
 - Changed: the native owner's operation recovery scan no longer walks every unfinished operation
