@@ -419,8 +419,14 @@ func (a *App) setup(dial api.ActionDialer) error {
 	)
 	a.coordinator = configCoordinator
 	configCoordinator.ConfigureObservations(eventRec, recorderConfig, opts.InhibitionObservations && !ff.EnableEventRecorder())
-	if err := configCoordinator.EnableManagedInhibition(filepath.Join(opts.DataDir, "oscar-inhibition.json"), amInstanceID()); err != nil {
-		return err
+	managedPath := filepath.Join(opts.DataDir, "oscar-inhibition.json")
+	if len(opts.InhibitionKey) > 0 {
+		if err := configCoordinator.EnableManagedInhibition(managedPath, amInstanceID()); err != nil {
+			return err
+		}
+	} else if n, err := config.StoredManagedInhibitionRules(managedPath); n > 0 || err != nil {
+		// Disabled: base rules only; the stored overlay is kept for re-enabling.
+		configLogger.Warn("OSCAR-managed inhibition is not enabled; ignoring stored OSCAR-managed inhibit rules", "rules", n, "path", managedPath, "err", err)
 	}
 	actionOwner, actions := configureNativeActions(opts, alerts.ReadActionSource, logger)
 	if actions != nil {

@@ -6,6 +6,13 @@ service secret (at least 32 bytes, using the same key-file parser as silence wri
 Requests supply `X-Oscar-Inhibition-Key`. Missing credentials deny access. Keep
 these endpoints internal; browser requests continue through the owner service.
 
+Managed inhibition is enabled only when `--oscar.inhibition-key-file` is set.
+Without it, native starts with base-configuration inhibit rules only. It does not
+load or apply the stored overlay, leaves the overlay file untouched, and logs one
+startup warning with the number of stored managed rules it ignored. Restarting
+with the key file applies the stored overlay again. To delete the managed rules
+rather than suspend them, publish `{"rules":[]}` while managed inhibition is enabled.
+
 The overlay lives at `<storage.path>/oscar-inhibition.json` (normally
 `/data/oscar-inhibition.json`). The single native reloader owns templates,
 receivers, the dispatcher and inhibitor. Managed changes use the last successful

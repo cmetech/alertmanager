@@ -125,6 +125,19 @@ func readManagedOverlay(path string) (*CompiledManagedInhibition, uint64, error)
 	return compiled, disk.Generation, err
 }
 
+// StoredManagedInhibitionRules counts the rules in a stored managed overlay
+// without loading or changing it. A missing file has none.
+func StoredManagedInhibitionRules(path string) (int, error) {
+	compiled, _, err := readManagedOverlay(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return len(compiled.Rules), nil
+}
+
 func (c *Coordinator) loadManagedOverlay() {
 	m := c.managed
 	m.loaded = true
