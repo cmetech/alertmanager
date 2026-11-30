@@ -185,7 +185,8 @@ func TestOscarActionRecoveryRequiresExactSource(t *testing.T) {
 	owner.recovered = true
 	require.NoError(t, owner.restoreEpisode(proj))
 	other := *source
-	other.StartsAt = source.StartsAt.Add(time.Nanosecond)
+	// A later ordinary start belongs to the open episode (OSC-401); an earlier one still needs the exact source.
+	other.StartsAt = source.StartsAt.Add(-time.Nanosecond)
 	owner.observe("", &other, false)
 	_, err := owner.Project(t.Context(), &other)
 	require.ErrorIs(t, err, unverified)
