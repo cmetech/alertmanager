@@ -585,7 +585,7 @@ func (a *nativeActions) briefHold(ctx context.Context, source *alert.Alert) bool
 		return r != nil && r.source != source
 	}
 	now := time.Now()
-	a.holdLocked(r, now, v2.HeldReason(actionHeld))
+	a.holdLocked(r, now, actionHeld.Error())
 	return now.Sub(r.heldSince) < interval
 }
 
