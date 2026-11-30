@@ -313,6 +313,7 @@ type nativeActionOwner struct {
 	waiters, admitter     chan struct{}
 	recipientKey          []byte
 	readSource            func(string, string, func(*alert.Alert))
+	adoptStart            func(context.Context, *alert.Alert, time.Time) bool
 	lockManaged           func(string) (func(), error)
 	verifyManaged         func(context.Context, *alert.Alert, string) error
 	callbackReady         func() bool
@@ -657,6 +658,9 @@ func observationIdentity(a *alert.Alert, closed bool) (state, severity string, m
 func (o *nativeActionOwner) nextUpdate(prev EpisodeProjection, e actionEvent) (episodeUpdate, error) {
 	u := prev.episodeUpdate
 	v := variantOf(e.source)
+	if _, ok := adoptedStart(prev, e.source, e.closed); ok && u.LifecycleSeq != 0 {
+		v = u.NativeVariant // An ordinary re-send of the open episode keeps its identity.
+	}
 	state, severity, m, err := observationIdentity(e.source, e.closed)
 	if err != nil {
 		return u, err
@@ -1712,6 +1716,11 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 		o.manual = bridge
 	}
 	o.readSource = store.ReadActionSource
+	if adopt, ok := api.alerts.(interface {
+		AdoptActionStart(context.Context, *alert.Alert, time.Time) bool
+	}); ok {
+		o.adoptStart = adopt.AdoptActionStart
+	}
 	if api.managedOwner != nil {
 		o.verifyManaged = api.managedOwner.verifyActionMember
 		o.lockManaged = func(key string) (func(), error) { _, release, err := api.managedOwner.enter(key); return release, err }
