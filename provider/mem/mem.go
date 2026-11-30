@@ -568,58 +568,63 @@ func (a *Alerts) putLocked(ctx context.Context, messages *[]*provider.Alert, ale
 			}
 		}
 
-		if err := a.callback.PreStore(alrt, existing); err != nil {
-			a.logger.Error("pre-store callback returned error on set alert", "err", err)
-			continue
-		}
-
-		if err := a.alerts.Set(alrt); err != nil {
-			a.logger.Warn("error on set alert", "alertname", alrt.Name(), "err", err)
-			if errors.Is(err, store.ErrLimited) {
-				labels := []string{}
-				if a.flagger.EnableAlertNamesInMetrics() {
-					labels = append(labels, alrt.Name())
-				}
-				a.alertsLimitedTotal.WithLabelValues(labels...).Inc()
-			}
-			continue
-		}
-
-		if a.actionObserver != nil {
-			a.actionObserver("", alrt, false)
-		}
-		a.callback.PostStore(alrt, existing)
-		if a.observer != nil {
-			a.observer.Upserted(alrt)
-		}
-
-		if !existing {
-			a.recorder.RecordEvent(ctx, func() eventrecorder.EventData {
-				return eventrecorder.NewAlertCreatedEvent(alrt)
-			})
-		}
-
-		metadata := map[string]string{}
-		a.propagator.Inject(ctx, propagation.MapCarrier(metadata))
-		msg := &provider.Alert{
-			Data:   alrt,
-			Header: metadata,
-		}
-
-		if messages != nil {
-			*messages = append(*messages, msg)
-			continue
-		}
-		for _, l := range a.listeners {
-			select {
-			case l.alerts <- msg:
-				a.subscriberChannelWrites.WithLabelValues(l.name).Inc()
-			case <-l.done:
-			}
-		}
+		a.storeLocked(ctx, messages, alrt, existing)
 	}
 
 	return nil
+}
+
+// storeLocked stores one alert and notifies observers and subscribers.
+func (a *Alerts) storeLocked(ctx context.Context, messages *[]*provider.Alert, alrt *alert.Alert, existing bool) {
+	if err := a.callback.PreStore(alrt, existing); err != nil {
+		a.logger.Error("pre-store callback returned error on set alert", "err", err)
+		return
+	}
+
+	if err := a.alerts.Set(alrt); err != nil {
+		a.logger.Warn("error on set alert", "alertname", alrt.Name(), "err", err)
+		if errors.Is(err, store.ErrLimited) {
+			labels := []string{}
+			if a.flagger.EnableAlertNamesInMetrics() {
+				labels = append(labels, alrt.Name())
+			}
+			a.alertsLimitedTotal.WithLabelValues(labels...).Inc()
+		}
+		return
+	}
+
+	if a.actionObserver != nil {
+		a.actionObserver("", alrt, false)
+	}
+	a.callback.PostStore(alrt, existing)
+	if a.observer != nil {
+		a.observer.Upserted(alrt)
+	}
+
+	if !existing {
+		a.recorder.RecordEvent(ctx, func() eventrecorder.EventData {
+			return eventrecorder.NewAlertCreatedEvent(alrt)
+		})
+	}
+
+	metadata := map[string]string{}
+	a.propagator.Inject(ctx, propagation.MapCarrier(metadata))
+	msg := &provider.Alert{
+		Data:   alrt,
+		Header: metadata,
+	}
+
+	if messages != nil {
+		*messages = append(*messages, msg)
+		return
+	}
+	for _, l := range a.listeners {
+		select {
+		case l.alerts <- msg:
+			a.subscriberChannelWrites.WithLabelValues(l.name).Inc()
+		case <-l.done:
+		}
+	}
 }
 
 type noopCallback struct{}

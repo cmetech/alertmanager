@@ -37,6 +37,21 @@ for excess pairs until their observations clear. Uncertainty carries no
 confirmed inhibitor fingerprint. Independent work can proceed while a source
 proof is outstanding.
 
+Alerts are memory-only, so after a restart no member is resident for an open
+journal episode. Trap, webhook and SMTP receivers stamp each ordinary report
+with its own time. When the indexed source row is a firing ordinary episode,
+nothing native is resident, parked or queued for the key, and an unsigned,
+unmanaged member of that fingerprint starts at or after the episode start (a
+resolve: at or after its millisecond truncation, ending no earlier), the
+provider replaces that exact member with a copy carrying the journal start.
+This is the start a resident merge would have kept. The replacement is
+classified by the exact rules on its next turn: a firing member publishes the
+episode and a resolve projects its closure. An earlier start, a closed episode,
+signed conversion, managed and manual sources keep exact identity. A problem
+that cleared and re-fired while native was down, with the clear lost, continues
+the open episode; the journal's absent-episode expiry bounds this to episodes
+native showed within the last hour.
+
 Provider mutations synchronously retire the old proof. Graph and epoch checks
 fence stale subscribers, blocked lookups and new provider entry. The worker
 uses a 256-item dirty queue and an incremental resident cursor on overflow.
