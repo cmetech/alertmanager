@@ -68,8 +68,14 @@ The reserved output name is `oscar-native-inhibition`; authored configurations
 cannot replace it. Missing/invalid sink settings degrade recording without
 stopping valid base alert processing. Restart after changing the fixed key file.
 
-Only the full-alert notification inhibition evaluation records the exact source
-already selected by the native cache. Label-only API reads never record. The
+Only full-alert inhibition decisions record the exact source already selected by
+the native cache: the notification mute stage and, with native actions enabled,
+the native delivery checks of each dispatch view (provider labels, current and
+previous effective severity), including the final entry recheck. A child is named
+by its provider fingerprint, the identity OSCAR History uses, even when an
+escalated view carries different labels. Repeated checks of the same held child
+share one admission entry. Label-only API reads and operator action requests
+never record. The
 recorder snapshots bounded immutable occurrence data, preserving native
 fingerprints and raw starts/ends times. Display maps are not identity inputs.
 Unknown starts are explicitly unavailable and bypass repeat suppression.
@@ -91,6 +97,11 @@ entries and copies at most 4,096 bytes, with 256-byte keys and 1,024-byte values
 rule snapshots copy at most 20 matchers per side, 20 equal labels, and 4,096
 combined matcher/equal bytes. Truncation is explicit. Full rule identity is hashed
 once during rule construction, before truncation.
+
+With no OSCAR-managed rule (or recording disabled), native inhibition decisions
+and hot-path cost are unchanged from v1.2.1. The upstream event-recorder flag's
+output changed by design: it no longer emits `inhibition_muted_alert` for every
+mute; that event type now carries only the bounded observations above.
 
 Existing output interests are unioned before any snapshot builder runs; an
 inhibition-only sink does not enable alert-created/group/notification builders.

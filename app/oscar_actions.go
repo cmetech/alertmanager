@@ -486,7 +486,7 @@ func (g *actionGraph) matchContacts(ctx context.Context, source, member *alert.A
 		return nil, actionHeld
 	}
 	for _, m := range labels {
-		if g.inhibitor.HasInhibitor(m.Labels, source.Fingerprint()) {
+		if g.inhibitor.HoldsView(ctx, m, source.Fingerprint()) {
 			return nil, nil
 		}
 	}
