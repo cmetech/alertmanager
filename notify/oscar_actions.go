@@ -21,7 +21,7 @@ import (
 )
 
 // Quiet marks an expected failure that is logged at debug level, such as a native
-// hold younger than one group interval. It keeps err's text and identity.
+// reconciliation hold. It keeps err's text and identity.
 func Quiet(err error) error { return quietError{err} }
 
 type quietError struct{ error }

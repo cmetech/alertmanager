@@ -25,7 +25,7 @@ type actionResident struct {
 	order, revision, epoch, recordEpoch uint64
 	unknown                             bool
 	retry                               time.Time
-	heldSince, warned                   time.Time     // reconciliation hold: start, last WARN
+	heldSince, warned, heldUntil        time.Time     // reconciliation hold: start, last WARN, end (zero: until classified)
 	backoff                             time.Duration // delay before the next retry after a failed classification
 	place                               *list.Element
 }
@@ -543,21 +543,22 @@ func (g *actionGraph) due() *list.Element {
 // an OSCAR publication or a new epoch still reclassifies or installs it at once.
 func (a *nativeActions) retryLocked(g *actionGraph, r *actionResident, err error) {
 	now := time.Now()
-	reason := v2.HeldReason(err)
-	a.holdLocked(r, now, reason)
-	a.ledgerMetrics.heldForReconciliation(reason)
+	a.holdLocked(r, now, v2.HeldReason(err), time.Time{})
 	r.backoff = min(max(2*r.backoff, time.Second), 30*time.Second)
 	r.retry = now.Add(r.backoff)
 	g.enqueue(r)
 }
 
-// holdLocked starts r's reconciliation hold, and logs one WARN per 10 minutes
-// once it has lasted more than 5 minutes.
-func (a *nativeActions) holdLocked(r *actionResident, now time.Time, reason string) {
-	if r.heldSince.IsZero() {
-		r.heldSince = now
-		a.held++
+// holdLocked counts one hold decision for r, starts its hold (again, if the
+// previous one ended at heldUntil), keeps it until the given end, and logs one
+// WARN per 10 minutes once it has lasted more than 5 minutes.
+func (a *nativeActions) holdLocked(r *actionResident, now time.Time, reason string, until time.Time) {
+	if r.heldSince.IsZero() || !r.heldUntil.IsZero() && now.After(r.heldUntil) {
+		r.heldSince, r.warned = now, time.Time{}
+		a.held[r] = struct{}{}
 	}
+	r.heldUntil = until
+	a.ledgerMetrics.heldForReconciliation(reason)
 	if age := now.Sub(r.heldSince); age > 5*time.Minute && now.Sub(r.warned) >= 10*time.Minute {
 		r.warned = now
 		a.logger.Warn("Native alert held for reconciliation", "fingerprint", r.source.Fingerprint().String(), "reason", reason, "age", age.Truncate(time.Second).String())
@@ -567,26 +568,51 @@ func (a *nativeActions) holdLocked(r *actionResident, now time.Time, reason stri
 // releaseLocked ends r's reconciliation hold and its backoff.
 func (a *nativeActions) releaseLocked(r *actionResident) {
 	if !r.heldSince.IsZero() {
-		r.heldSince, r.warned, r.backoff, r.retry = time.Time{}, time.Time{}, 0, time.Time{}
-		a.held--
+		r.heldSince, r.warned, r.heldUntil, r.backoff, r.retry = time.Time{}, time.Time{}, time.Time{}, 0, time.Time{}
+		delete(a.held, r)
 	}
 }
 
-// briefHold reports whether a flush hold of source is routine. An unclassified
-// resident is held from the first flush that meets it, so the hold is brief for
-// one group interval. A resident already installed from a newer source is a
-// re-send whose copy the group has not received yet.
-func (a *nativeActions) briefHold(ctx context.Context, source *alert.Alert) bool {
+// heldCount ends the holds whose last flush is more than two group intervals
+// ago and returns the alerts still held. It costs O(held alerts).
+func (a *nativeActions) heldCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	for r := range a.held {
+		if !r.heldUntil.IsZero() && now.After(r.heldUntil) {
+			a.releaseLocked(r)
+		}
+	}
+	return len(a.held)
+}
+
+// trackHold records a flush hold of source as a reconciliation hold of its
+// resident and reports whether it is covered by the gauge and the WARN, so the
+// flush failure can be logged at debug level. An unclassified resident stays held
+// until it is classified. Any other reconciliation hold (an inhibition dependency,
+// a lease or graph that is not current, a stale group copy, a journal refusal)
+// lasts while flushes keep meeting it, until two group intervals after the last.
+// Other errors (backoff, timeouts, unavailability) are not covered.
+func (a *nativeActions) trackHold(ctx context.Context, source *alert.Alert, err error) bool {
+	reason := v2.HeldReason(err)
+	if reason != actionHeld.Error() {
+		return false
+	}
 	interval, _ := notify.GroupInterval(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := a.residents[residentKey(source.ActionOwner(), source)]
-	if r == nil || !r.unknown {
-		return r != nil && r.source != source
+	if r == nil {
+		return false
 	}
 	now := time.Now()
-	a.holdLocked(r, now, actionHeld.Error())
-	return now.Sub(r.heldSince) < interval
+	var until time.Time
+	if !r.unknown {
+		until = now.Add(2 * interval)
+	}
+	a.holdLocked(r, now, reason, until)
+	return true
 }
 
 // A journal turn pins the graph and epoch before any blocking work. The
