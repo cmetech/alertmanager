@@ -223,8 +223,8 @@ func (l actionLease) currentEpoch(epoch uint64) bool {
 }
 
 // recoverEpisodes advances a single recovery loop's frozen epoch, reading pages back to
-// back until both scans finish. A failed page retains earlier progress only if the same
-// lease still owns it.
+// back until both scans finish. Progress is saved before each page while the same lease
+// still owns it, so a failed or fenced page loses only itself.
 func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (err error) {
 	o.mu.Lock()
 	if !o.lease.currentEpoch(epoch) {
@@ -236,11 +236,12 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 	started := c.epoch != epoch
 	if started {
 		c.epoch, c.activeAfter, c.keyAfter, c.activeDone, c.keysDone = epoch, "", "", false, false
-		c.started, c.pages, c.keys, c.reported = time.Now(), 0, 0, false
+		c.started, c.pages, c.keys = time.Now(), 0, 0
 		for _, s := range o.byKey {
 			invalidate = append(invalidate, s)
 		}
 	}
+	finished := c.activeDone && c.keysDone
 	o.mu.Unlock()
 	if started {
 		o.logger.Info("native action recovery started", "epoch", epoch)
@@ -265,6 +266,11 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 		o.bootCursor = c
 	}()
 	readPage := func(args map[string]any, out any) error {
+		o.mu.Lock()
+		if o.lease.currentEpoch(epoch) {
+			o.bootCursor = c // Every earlier page is applied.
+		}
+		o.mu.Unlock()
 		if err := o.read(ctx, "recover", args, out); err != nil {
 			return err
 		}
@@ -361,6 +367,9 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 	}
 	if !c.activeDone || !c.keysDone {
 		return unavailable
+	}
+	if !finished {
+		o.logger.Info("native action recovery complete", "epoch", epoch, "pages", c.pages, "keys", c.keys, "duration", time.Since(c.started))
 	}
 	o.mu.Lock()
 	var verify []*episodeSlot
@@ -578,18 +587,12 @@ func (o *nativeActionOwner) recoverAuthority(ctx context.Context, epoch uint64) 
 		return err
 	}
 	o.mu.Lock()
+	defer o.mu.Unlock()
 	if !o.lease.currentEpoch(epoch) {
-		o.mu.Unlock()
 		return unavailable
 	}
 	o.recovered = true
 	o.publishLeaseLocked()
-	c := o.bootCursor
-	o.bootCursor.reported = true
-	o.mu.Unlock()
-	if !c.reported {
-		o.logger.Info("native action recovery complete", "epoch", epoch, "pages", c.pages, "keys", c.keys, "duration", time.Since(c.started))
-	}
 	return nil
 }
 
