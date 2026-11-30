@@ -120,7 +120,7 @@ func TestOscarActionRecoveryReadsPagesBackToBack(t *testing.T) {
 	wantPages := 1 + keys/100 + 1 // one firing page, full key pages and the short last page
 	require.Equal(t, 1, strings.Count(logs.String(), "native action recovery started"))
 	require.Equal(t, 1, strings.Count(logs.String(), "native action recovery complete"))
-	require.Contains(t, logs.String(), fmt.Sprintf(`msg="native action recovery complete" epoch=1 pages=%d episodes=0 keys=%d`, wantPages, keys))
+	require.Contains(t, logs.String(), fmt.Sprintf(`msg="native action recovery complete" epoch=1 pages=%d keys=%d`, wantPages, keys))
 
 	// AC-2: the lease lapses and is reacquired under a new epoch.
 	f.epoch.Store(2)
@@ -134,7 +134,7 @@ func TestOscarActionRecoveryReadsPagesBackToBack(t *testing.T) {
 	t.Logf("epoch re-scan ready after %v", time.Since(rescan))
 	require.Equal(t, 2, strings.Count(logs.String(), "native action recovery started"))
 	require.Equal(t, 2, strings.Count(logs.String(), "native action recovery complete"))
-	require.Contains(t, logs.String(), fmt.Sprintf(`msg="native action recovery complete" epoch=2 pages=%d episodes=0 keys=%d`, wantPages, keys))
+	require.Contains(t, logs.String(), fmt.Sprintf(`msg="native action recovery complete" epoch=2 pages=%d keys=%d`, wantPages, keys))
 }
 
 // AC-4: a membership page over the requested cap, or a malformed key, is still refused

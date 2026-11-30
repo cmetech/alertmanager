@@ -333,7 +333,7 @@ type nativeActionOwner struct {
 		activeAfter, keyAfter string
 		activeDone, keysDone  bool
 		started               time.Time
-		pages, episodes, keys int
+		pages, keys           int
 		reported              bool
 	} // Owned by the single recovery loop.
 	membership       [1 << 16]uint64  // Conservative per-owner recovery index; collisions require an indexed source lookup.
@@ -1684,9 +1684,7 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 	o := newNativeActionOwner(c.AuthorityID, rpc, c.Dispatch)
 	o.maxEpisodes, o.maxHandoffs = episodes, handoffs
 	o.metrics = metrics
-	if api.logger != nil {
-		o.logger = api.logger
-	}
+	o.logger = cmp.Or(api.logger, o.logger)
 	promauto.With(api.registry).NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "alertmanager_oscar_native_resident_slots",
 		Help: "Resident mutable native episode slots.",
