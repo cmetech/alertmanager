@@ -334,7 +334,6 @@ type nativeActionOwner struct {
 		activeDone, keysDone  bool
 		started               time.Time
 		pages, keys           int
-		reported              bool
 	} // Owned by the single recovery loop.
 	membership       [1 << 16]uint64  // Conservative per-owner recovery index; collisions require an indexed source lookup.
 	untracked        map[string]uint8 // Entered direct contacts fence enrollment until conclusive settlement.
