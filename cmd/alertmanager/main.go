@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -51,6 +52,21 @@ func run() int {
 	var (
 		configFile                  = kingpin.Flag("config.file", "Alertmanager configuration file name.").Default("alertmanager.yml").String()
 		dataDir                     = kingpin.Flag("storage.path", "Base path for data storage.").Default("data/").String()
+		oscarConversionKeys         = kingpin.Flag("oscar.conversion-ingress-key", "Confined producer/key-id:secret-file admission binding; repeat for each actor.").Strings()
+		actionEnabled               = kingpin.Flag("oscar.native-actions", "Enable the version-gated native action owner.").Bool()
+		actionScheme                = kingpin.Flag("oscar.action-store-scheme", "Internal transport to the native action journal.").Default("https").Enum("http", "https")
+		actionCA                    = kingpin.Flag("oscar.action-store-ca-file", "CA of the private action journal.").String()
+		actionKey                   = kingpin.Flag("oscar.action-owner-key-file", "Private action journal credential.").String()
+		actionOperator              = kingpin.Flag("oscar.action-operator-key-file", "Middleware operator assertion verification key.").String()
+		actionPolicy                = kingpin.Flag("oscar.action-policy-key-file", "Middleware policy assertion verification key.").String()
+		actionMaxEpisodes           = kingpin.Flag("oscar.action-max-episodes", "Resident native episode slots; also caps detached direct entries and in-flight manual sources. Idle slots are evicted past it.").Default("65536").Int()
+		actionMaxHandoffs           = kingpin.Flag("oscar.action-max-handoffs", "Queued native lifecycle hand-offs above which new enrollments are retried instead of evicting a resident. Hand-offs are never dropped for capacity.").Default("65536").Int()
+		actionMaxConns              = kingpin.Flag("oscar.action-store-max-conns", "Maximum concurrent delivery and recovery connections to the native action journal. Lease renewal uses its own two connections. The default keeps two in-flight calls per OSCAR alertmanager API worker at the tested eight workers.").Default(strconv.Itoa(api.DefaultActionMaxConns)).Int()
+		actionTimeout               = kingpin.Flag("oscar.action-store-timeout", "Timeout of each native action journal delivery or recovery call, including the wait for a pooled connection.").Default(api.DefaultActionTimeout.String()).Duration()
+		managedOwnerScheme          = kingpin.Flag("oscar.managed-owner-scheme", "Configured internal transport to the private managed receiver owner.").Default("https").Enum("http", "https")
+		managedOwnerCA              = kingpin.Flag("oscar.managed-owner-ca-file", "CA of the private managed receiver owner.").String()
+		managedOwnerKey             = kingpin.Flag("oscar.managed-owner-key-file", "Distinct managed receiver owner credential.").String()
+		oscarConversionCallbackKey  = kingpin.Flag("oscar.conversion-callback-key-file", "Expected native callback credential for conversion admission readiness.").String()
 		oscarSilenceKeyFile         = kingpin.Flag("oscar.silence-mutation-key-file", "OSCAR secret file required for native silence writes.").String()
 		retention                   = kingpin.Flag("data.retention", "How long to keep data for.").Default("120h").Duration()
 		maintenanceInterval         = kingpin.Flag("data.maintenance-interval", "Interval between garbage collection and snapshotting to disk of the silences and the notification logs.").Default("15m").Duration()
@@ -131,6 +147,46 @@ func run() int {
 	if err != nil {
 		logger.Error("error parsing the feature flag list", "err", err)
 		return 1
+	}
+	conversionKeys := map[string][]byte{}
+	for _, binding := range *oscarConversionKeys {
+		name, path, ok := strings.Cut(binding, ":")
+		parts := strings.Split(name, "/")
+		if !ok || len(parts) != 2 || parts[1] != "v1" || (parts[0] != "smtpreceiver" && parts[0] != "webhookreceiver" && parts[0] != "trapreceiver" && parts[0] != "alertmanager-resolution") {
+			logger.Error("invalid confined conversion admission binding")
+			return 1
+		}
+		if _, duplicate := conversionKeys[name]; duplicate {
+			logger.Error("duplicate conversion admission binding")
+			return 1
+		}
+		key, err := readOscarSilenceMutationKey(path)
+		if err != nil {
+			logger.Error("conversion admission key unavailable")
+			return 1
+		}
+		for _, other := range conversionKeys {
+			if string(other) == string(key) {
+				logger.Error("conversion admission keys must differ")
+				return 1
+			}
+		}
+		conversionKeys[name] = key
+	}
+	var conversionCallbackKey []byte
+	if len(conversionKeys) > 0 {
+		var err error
+		conversionCallbackKey, err = readOscarSilenceMutationKey(*oscarConversionCallbackKey)
+		if err != nil {
+			logger.Error("conversion callback key unavailable")
+			return 1
+		}
+		for _, key := range conversionKeys {
+			if string(key) == string(conversionCallbackKey) {
+				logger.Error("conversion callback/admission keys must differ")
+				return 1
+			}
+		}
 	}
 	compat.InitFromFlags(logger, ff)
 
@@ -218,6 +274,11 @@ func run() int {
 		ConnectSendMaxBytes:        *connectSendMaxBytes,
 		ConnectMaxRequestBodyBytes: *connectMaxRequestBodyBytes,
 		SilenceMutationKey:         oscarSilenceKey,
+		ActionOwner:                api.ActionOwnerConfig{Enabled: *actionEnabled, Scheme: *actionScheme, CAFile: *actionCA, StoreKeyFile: *actionKey, OperatorKeyFile: *actionOperator, PolicyKeyFile: *actionPolicy, MaxEpisodes: *actionMaxEpisodes, MaxHandoffs: *actionMaxHandoffs, MaxConns: *actionMaxConns, Timeout: *actionTimeout},
+		ManagedOwnerScheme:         *managedOwnerScheme,
+		ManagedOwnerCA:             *managedOwnerCA, ManagedOwnerKeyFile: *managedOwnerKey,
+		ConversionAdmissionKeys: conversionKeys,
+		ConversionCallbackKey:   conversionCallbackKey,
 
 		ClusterBindAddr:        *clusterBindAddr,
 		ClusterAdvertiseAddr:   *clusterAdvertiseAddr,

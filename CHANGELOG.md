@@ -1,3 +1,207 @@
+## Unreleased — Back off the native operation recovery scan (OSC-174)
+
+- Changed: the native owner's operation recovery scan no longer walks every unfinished operation
+  each second. It still reads one page of 32 operations per tick and recovers each operation once
+  per pass, but a new pass starts about 17 s (16 s plus one tick) after the previous one started.
+  About 32 stuck operations (for example after webhook failures) previously cost about 95
+  native-actions requests a second with no alerts; the bound is now 1 + 3N/16 per second.
+- Unchanged: manual-source pulls keep their 1 s cadence, boot recovery runs once per lease epoch
+  and an owner restart starts a fresh pass at once. The scan is the crash-recovery path; the normal
+  delivery path does not wait for it. Pass spacing stays below the 30 s permit window while a pass
+  fits (up to about 380 operations; production holds about 32).
+- No wire or configuration change. Pairs with OSCAR OSC-173 (reconciled operations leave
+  `recover()`); either can ship first. Rollback: the previous native image.
+
+## Unreleased — Native per-alert delivery ledger (OSC-136)
+
+- The native reader remembers, per alert and native target, the ordinary coverage this process
+  confirmed with OSCAR. A tick contacts OSCAR only for alerts that are new, changed (labels,
+  severity revision, episode or lifecycle), resolved, due for a repeat or due for a retry, instead
+  of re-admitting every tracked firing alert every `group_interval`.
+- Failed or timed-out calls back off per alert (30 s, 1 m, 2 m, 4 m, then 5 m) while the alert is
+  unchanged; siblings are not re-sent. A deferred resolve keeps its group.
+- The ledger clears on a lease epoch change and on every configuration reload. Covered replies
+  start a skip only when OSCAR returns `next_eligible` (OSC-144); older stores omit it and the
+  reader keeps asking. No wire change is required; the field is optional.
+- Observability: `alertmanager_oscar_native_ledger_entries`,
+  `alertmanager_oscar_native_ledger_decisions_total{decision,reason}` (skip/covered, defer/backoff,
+  contact/new|changed|resolved|due|retry|fallback) and
+  `alertmanager_oscar_native_ledger_invalidations_total{cause}` (lease, config, revision,
+  confirmed_contact). A read-only `GET /api/v2/oscar/ledger?fingerprint=<fp>` returns one alert's
+  entries (lifecycle, label hash, next due time, retry backoff, lease epoch, invalidation version).
+
+## Unreleased — Native lease isolation and capacity metrics (OSC-139)
+
+- Lease acquire and renew use a dedicated two-connection client, so delivery and recovery calls
+  can no longer starve renewal and hold every native member.
+- New flags `--oscar.action-store-max-conns` (default 16, today's pool) and
+  `--oscar.action-store-timeout` (default 3s) size the delivery pool. Zero uses the default.
+- New metrics: `alertmanager_oscar_native_calls_total{command,outcome}`,
+  `alertmanager_oscar_native_call_duration_seconds{command}`,
+  `alertmanager_oscar_native_pool_wait_seconds{pool}`, `alertmanager_oscar_native_held_total{reason,state}`,
+  `alertmanager_oscar_native_resident_slots`, `alertmanager_oscar_native_handoff_overflow_total`,
+  `alertmanager_oscar_native_handoff_backpressure_total` and `alertmanager_oscar_native_lease_ready`. Wire formats are unchanged; no OSCAR change is required.
+
+## Unreleased — Native capacity back-pressure
+
+- Lifecycle edges of evicted native episodes are no longer discarded when the handoff queue is
+  full. Each key queues at most one handoff, so a GC close or resolve reaches the journal instead of
+  leaving the OSCAR episode firing. While handoffs are at their bound and slots are saturated, new
+  enrollments fail fast and retry (held until saturation or the queue clears) so queued edges drain
+  first.
+- New flags `--oscar.action-max-episodes` and `--oscar.action-max-handoffs`, both default 65,536
+  (previously a fixed 4,096), sized for 10 alerts/s with 30-minute lifetimes. The episode bound
+  also caps detached direct entries and in-flight manual sources. Zero selects the default;
+  negative values fail startup when the native owner is enabled.
+- No OSCAR, wire or schema change; existing deployments pick up the new defaults. Episodes already
+  left firing by earlier drops are not repaired. Per-alert backoff (OSC-136) is not included:
+  callers refused a slot retry on the existing hold and next-flush paths. Operator qualification
+  is pending.
+
+## Unreleased — Route policy escalations on the effective severity
+
+- The native policy command accepts an empty destination scope for escalation. Pending destinations
+  can renew under the original operation while entered siblings retain their original provider token.
+- Pair native source `e92c1dc1` with OSCAR source `d1491edcb` before commissioning. The v1
+  wire schema and generated artifacts remain compatible. Operator qualification is UNRUN.
+
+## Unreleased — Source severity for Active Alerts
+
+- The version 2 Active Alerts page includes an optional source severity map for selected alerts whose effective severity is higher. Matching and sorting use the existing effective view.
+- Pair native source `09688a83` with OSCAR Alertmanager and Middleware source `a09ec7fea` and AdminUI source `292304d34`. The read contract is additive and uses the existing C2/C3 storage prerequisites. Operator qualification is pending.
+
+## Unreleased — Scheduled native action concurrency
+
+- The leased native owner admits at most four concurrent scheduled policy executions, including requests whose callers have timed out. It checks the signed expiry for initial and recovery mutations.
+- Pair native source `0b065e06` with OSCAR source `eca179df0`. The existing assertion and response wire formats apply. Deploy the matching owner before enabling scheduling. Operator qualification is pending.
+
+## Unreleased — Leased OSCAR manual alert publication
+
+- Native Alertmanager pulls ordered manual source transitions from its authenticated action store. Observations replace the previous variant at the original start. Exact stamp retries preserve the resident and subscriber stream. Recovery and policy clear use the source owner's terminal position.
+- Native source `157edead` pairs with OSCAR source `b1b892990` and its manual bridge migration. Update both writers together. The public alert API retains its existing contract. Commissioning and runtime qualification are pending.
+
+## Unreleased — Canonical callback provenance
+
+- Native Alertmanager includes the sending graph, request target, group identity and original severity on its private canonical entry command. The retained structural routes include matching canonical siblings. Oversized descriptions leave policy scope unavailable while the physical callback proceeds.
+- Pair native source `0939a5eb` with OSCAR's callback receipt migration and matching private writer before commissioning. The signed v1 callback body and destination identity remain compatible. Operator qualification is pending.
+
+## Unreleased — Direct notification receipts during terminal reconciliation
+
+- Native Alertmanager records the accepted members of a direct notification even when settlement and lookup both fail for an excluded terminal token. A subsequent flush can hold that terminal and honor the direct sibling's earlier delivery. A rejected provider request retains its original failure reason.
+- Source `76b82742` uses the existing private store and configuration. This native-only fix requires no migration or activation. Runtime qualification is pending.
+
+## Unreleased — Terminal permit expiry during grouped delivery
+
+- Native Alertmanager rechecks each member's original source and wire before private admission. When a permit expires between admission chunks, the remaining eligible members can reach the configured recipient in their original order. The expired member settles with its original token.
+- Native source `cbde7c83` uses the existing version 2 private cohort contract. The paired OSCAR Alertmanager fixture `b11a4e19a` covers expiry inside the store transaction. The feature defaults off, requires no additional migration or configuration, and awaits runtime qualification.
+
+## Unreleased — Ordinary terminal group admission
+
+- Native Alertmanager claims a tracked group’s firing and terminal members in bounded private requests. A clear keeps its deterministic identity and original receipt when the group exceeds 4,096 members. An eligible subset can enter after a concurrent receipt only when its rendered members and recipient still match.
+- Pair native source `a2f63cef` with OSCAR Alertmanager `d592f7c09`. Readiness requires `ordinary_cohort: 2`. Canonical callbacks also require B2’s durable receipt capability. This default-off change uses the existing schema and settings. Runtime qualification is pending.
+
+## Unreleased — Managed timeout recovery
+
+- An expired managed raise or update can reach its signed terminal callback after its mutable episode slot is reclaimed. Alertmanager verifies the native variant and generation, then checks the promoted managed record before closing the interval and claiming the existing terminal receipt. Source `8da616f6` uses the current configuration and store schema. The feature defaults off and awaits runtime qualification.
+
+## Unreleased — Native ordinary entry and terminal delivery
+
+- Alertmanager verifies each untracked direct or legacy callback's original resident token and issuing epoch at provider entry. When a tracked alert expires, the next due flush recovers its terminal receipt through the current slot or the indexed source.
+- Tracked firing groups split private inspection and admission requests at both 64 members and 256 KiB of encoded JSON. Long receiver names retain the native group and original receipt tokens. Source `7300d30f` uses the existing store contract and default-off setting. This native change requires no migration. Runtime qualification is pending.
+
+## Unreleased — Native action recovery and group entry
+
+- Alertmanager checks the earliest active source or claim expiry at the provider transition. Rehydrated slots reread the durable row, read-side inhibition uses the original provider identity, and unsupported first-enrollment severities release capacity for supported alerts.
+- Tracked full-scope firing groups use the private `ordinary_cohort: 1` store commands. First and repeat notifications retain the native group and each admitted member's receipt. Canonical graphs also require B2's `native_delivery_receipts: 1`. Pair native source `a8951628` with OSCAR Alertmanager source `d93ac2365`. The feature defaults off. This change introduces no configuration or schema migration. Runtime qualification remains pending.
+
+## Unreleased — Native action recovery and commissioning
+
+- Alertmanager installs the dispatch adapter when the existing native action flag is enabled. Recovered severity drives routing, inhibition, templates and native reads. Possible inhibitors hold their matching dependents while the owner verifies current resident identity.
+- Up to 4,096 mutable episode slots serve a larger live alert population through indexed rehydration. Original-token settlement survives eviction and lease loss. Canonical commissioning requires the authenticated `native_delivery_receipts: 1` lease response from B2. Direct-only graphs retain their existing store and recipient-binding requirements. The stock private HTTP callback and verified HTTPS callback use scheme-specific TLS checks.
+- Source `889d7387` affects the native Alertmanager reader. The default stays disabled. There is no new schema migration or configuration value. B2 consumer commissioning and operator qualification are pending.
+
+## Unreleased — Native action delivery transports
+
+- Dormant native dispatch now delivers outstanding incident.io group members when tracked or direct repeats fill a size-limited payload. The wire count includes members omitted for payload size and for `max_alerts`. The group log records the members actually delivered during recovery. Native implementation `f551a091` uses the existing store schema and configuration.
+
+- Dormant native dispatch preserves completed clear receipts and the firing repeat deadline during persistent partial-resolution holds. Exact operator replay returns conclusive no-effect target receipts, and permanent private authority redirects invalidate local readiness. Implementation `aa975e49` uses the existing version 2 store schema and requires no additional migration.
+
+- The dormant native action reader now requires recipient-binding version 2. Incompatible renewals fence local delivery, and valid pending recipients can renew independently when a sibling's file is unavailable. Ordinary firing reservations bind the inspected lifecycle and severity. Partially acknowledged resolved groups retain their remaining work. Pair native implementation `997c7bc0` with OSCAR `3456c500f` and its authority migration before qualification.
+
+- Native transport review fixes preserve ordinary Telegram token redaction, validate direct expiry before later writes, and independently revalidate previously admitted recipients. Reduced groups use their actual rendered route labels and address. Incident.io freezes retained content before reservation and preserves resolved tails through dispatcher cleanup. Jira records a resolved no-send in the ordinary group lifecycle. SNS pins file-based addressing headers on its native HTTP path. Implementation `b4b813a5`.
+- Pair with OSCAR store `04aeee7ee` and its updated `add_native_alert_actions.sql` migration. The private lease now provides a stable per-authority recipient key, preserving contact ownership and repeat deadlines across authentication rotation. Pre-upgrade NULL authorities with retained work require verified continuity. Native action version remains zero. Operator qualification is pending.
+
+
+- The dormant Alertmanager action reader binds the configured recipients of all 18 receiver kinds and checks its entry permit before each provider mutation. Selected notifications use the chosen alert and detached group metadata. Group sends record the members accepted by incident.io after its payload-size fallback. SMTP finalization, Telegram diagnostics, Slack updates, Jira transitions and SNS FIFO publish use their configured provider semantics. Implementation `1f2d5361`.
+- This native-only checkpoint keeps action version zero. It introduces no database migration or new configuration. That initial source checkpoint derived recipient bindings from the store credential. The paired transport review fix above supersedes that derivation. Inhibition recovery, downstream commissioning and runtime qualification remain pending.
+
+## Unreleased — Tracked terminal contact checkpoint
+
+- Native webhook batches with an unverifiable input and a configured alert limit wait for the next group evaluation. Partial ordinary success records an accepted direct sibling in the notification log while preserving existing coverage deadlines. Paged takeover discards progress after a lease change and refreshes resident projections that an intervening owner may have closed. Implementation `044d263b`. This native-only correction uses the existing private journal and configuration. Operator qualification is pending.
+
+- Terminal contacts validate the outgoing copy, exact source evidence and managed promotion before provider entry. Ordinary grouped delivery keeps member order and reserves only the native post-filter webhook prefix. Proposed canonical configuration must pass commissioning before replacing the prior graph.
+- Native takeover resumes indexed membership pages within the same epoch. This reader requires the new private lease marker and the paired OSCAR terminal index upgrade. Existing releases remain disabled pending transport, inhibition and operator qualification. Implementation `b5b18c84`.
+
+- Native dispatch reserves a due tracked clear through OSCAR's private terminal journal, validates the original provider alert at entry, and retains its stable delivery identity across reservation replay. Ordinary group eligibility and send-resolved filtering still apply.
+- A dormant embedded adapter leaves the ordinary notification pipeline in place. Native action version remains zero pending full transport and restart qualification. Pair implementation `a2dc58b6` with the matching OSCAR journal. This change requires the existing A2 schema and adds no migration.
+
+## Unreleased — Native firing-member dispatch checkpoint
+
+- Stage effective route/group and inhibition updates, exact provider identity on notification copies, and per-member firing coverage for selected and ordinary webhook dispatch.
+- The source checkpoint keeps native action version zero. The CLI cannot advertise or commission this reader. Terminal receipt semantics, transport coverage, and restart publication remain open.
+- No database migration, new configuration, or release pin change accompanies this checkpoint. The A2 migration and matching OSCAR consumers remain deployment prerequisites. See [native action dispatch](doc/design/oscar-native-action-dispatch.md).
+
+## Unreleased — Native action admission
+
+- Add signed action, lookup and eligibility endpoints, a leased episode owner and bounded notification-entry permits. Native requires the matching OSCAR store protocol and a commissioned v1 dispatch reader before advertising readiness. Existing deployments default to disabled.
+- Journal managed changes after durable promotion or closure. During lease takeover, retire superseded ordinary observations and hold unproven resident intervals until definitive provider garbage collection. Revalidate the source before effects and preserve late delivery evidence.
+- Require a fresh Middleware recovery grant for held policy work and successor creation. Execute conflicts include the linked child operation ID when the store returns a receipt. The generated Go and Elm clients expose that receipt.
+- Native action receipts preserve submillisecond permit expiry for signed recovery. Go clients can format the new `*time.Time` with `time.RFC3339Nano`. Elm clients can reuse the timestamp string directly. The served API schema publishes inclusive zero lower bounds for cancellation generation and severity revision. These client and schema corrections require no database migration.
+- Deployment requires the matching OSCAR database migration, separate action credentials and dispatch integration. Runtime and load qualification remain pending.
+
+## Unreleased — Native action delivery contract
+
+- The signed native callback builder accepts a resolved managed raise/update when the delivered end matches the provider member’s elapsed end. Its same-generation renewal regression awaits operator execution. No configuration or migration change.
+- The confined signed delivery builder binds its real provider member and owner-issued operation kind. A managed clear can report a resolved logical episode while the transport is still firing. The ordinary webhook continues to use its existing status. Operator qualification is pending; no migration or configuration change.
+- The fork defines the signed native action webhook and immutable dispatch view. The normal notifier continues to emit its existing webhook format. The durable owner must be installed before action delivery can be enabled. Matching Python verifier and source matrix land in OSCAR. No migration or operator configuration change.
+- The shared protocol vector is frozen at SHA256 `ec481659f721adce5b5531669a065b2cf925f6a3bfe437205cac97fdeeb1c94c`. Go behavior and runtime qualification await operator execution.
+
+## Unreleased — Configured internal managed-owner transport
+
+- Managed episode ownership accepts the deployment's explicit internal HTTP or HTTPS scheme through `--oscar.managed-owner-scheme`. Existing callers default to HTTPS. The destination remains fixed to `alertmanager-middleware:9400`; callback and owner schemes must agree. HTTP uses the existing protected internal network, while HTTPS still requires the configured CA and hostname verification. Both retain independent owner/callback credentials, signed operations, and redirect rejection. OSCAR Compose must pass the scheme selected by its existing internal transport configuration; no global TLS migration is required. No schema or state migration.
+
+## Unreleased — Managed History notification callbacks
+
+- The local native qualification fixture can advance the same notification group with only an ordinary member present. This exercises managed target receipt recovery when the member later reappears.
+
+- A terminal clear keeps its notification context until native expiry and provider removal, including group waits longer than the stale-write barrier.
+
+- Verified native group webhooks include the applied episode, generation, event and last successful notification-log timestamp. Each send rechecks current provider membership, routing, mute intervals, inhibition and silence. Install with the matching private AM callback and ordinary History worker. Commission one verified OSCAR webhook per receiver. Default installations keep their existing transport.
+
+## Unreleased — Managed native episode owner
+
+- The optional managed owner stages provider mutations, protects owned fingerprints, preserves ordered subscription delivery, and reconciles signed operations with AM over verified HTTPS. Bootstrap requires independent credentials, compatible AM storage and a ready History worker. Ordinary installations retain their release image and settings. Operator qualification requires rebuilding this fork and commissioning the matching AM configuration.
+
+- Identical timeout refreshes persist the acknowledged expiry with AM. Startup and periodic maintenance bound each ordered handoff, visit sibling episodes, and wait a full retry interval after each pass so live sources can acquire their episode. After completed restoration, an expired, unpromoted prior-process proposal can be superseded under its generation. Signed publication, status and confirmation return retryable unavailable for a future managed start before calculating the native expiry. The original start remains eligible once the native clock catches up. Qualify alongside the matching private AM owner before enabling managed sources.
+
+## Unreleased — Managed receiver operation admission
+
+- The exact-body native guard recognizes the confined SMTP producer and validates one managed operation against its actor, bounded attempt, labels and original or clear start. The native endpoint returns unavailable until the episode owner and worker are installed. Ordinary writes scrub the reserved lifecycle claim.
+- Managed native admission checks the mapped source ID for named TL1 webhook operations and rejects all SMTP fingerprint controls in labels and annotations. Deploy with the matching receiver updates.
+- Deploy with the matching OSCAR backend and secret bootstrap. Default unconfigured operation requires no data migration.
+## GitLab CI compute policy — 2026-11-19
+
+- Keep Depot workflows opt-in and disable GitHub Actions at repository level; GitLab runners are the default after deliberate pushes. Preserve workflow job definitions for a future explicit provider switch. Affected component: CI only; no service restart, build, or schema migration. GitLab rollout/coverage must be verified per branch.
+
+## Depot CI workflows — 2026-11-19
+
+- Add Depot CI workflows generated from GitHub Actions; retain the original GitHub workflows. Affected component: CI only; no runtime, schema, or service configuration changes.
+- Activation requires the `.depot/` files on the repository default branch. No service rebuild, restart, or database migration is required.
+
+## OSCAR runtime branding — 2026-11-15
+
+- Mantine UI uses OSCAR's managed favicon and appearance-specific logo through the public branding asset endpoint. Uploaded branding takes precedence; standalone deployments retain a text header if OSCAR assets are unavailable.
+
 ## main / (unreleased)
 
 Please do **not** add any entries in this section. If your change affects

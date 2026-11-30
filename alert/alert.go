@@ -14,6 +14,7 @@
 package alert
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -34,6 +35,14 @@ const (
 	EndTimeSourceAlertmanagerTimeout EndTimeSource = "alertmanager_timeout"
 )
 
+// ManagedMembership binds a provider snapshot to one authenticated observation.
+type ManagedMembership struct {
+	Episode    string `json:"episode_key"`
+	Generation int64  `json:"generation"`
+	Event      string `json:"event_id"`
+	Digest     string `json:"source_digest"`
+}
+
 // Alert wraps a model.Alert with additional information relevant
 // to internal of the Alertmanager.
 // The type is never exposed to external communication and the
@@ -41,6 +50,13 @@ const (
 type Alert struct {
 	model.Alert
 
+	ManualEpisode        string                                                      `json:"-"`
+	ManualStamp          string                                                      `json:"-"`
+	ManualTerminal       bool                                                        `json:"-"`
+	ManagedOperationKind string                                                      `json:"-"`
+	ManagedReceiver      bool                                                        `json:"-"`
+	ManagedMember        ManagedMembership                                           `json:"-"`
+	ManagedEligible      func(context.Context, *Alert, string, string) (bool, error) `json:"-"`
 	// The authoritative timestamp.
 	UpdatedAt time.Time
 	Timeout   bool
@@ -51,7 +67,8 @@ type Alert struct {
 
 	// The fingerprint of Labels, computed once by New. The labels must not
 	// be modified after construction.
-	fingerprint model.Fingerprint
+	fingerprint    model.Fingerprint
+	providerSource *Alert // Original provider member for a notification or effective view.
 }
 
 // New returns an Alert wrapping the given model.Alert. All Alerts must be
@@ -65,6 +82,14 @@ func New(a model.Alert, updatedAt time.Time, timeout bool) *Alert {
 		EndTimeSource: EndTimeSourceUnknown,
 		fingerprint:   a.Labels.Fingerprint(),
 	}
+}
+
+// ActionOwner returns the private source identity used for native publication.
+func (a *Alert) ActionOwner() string {
+	if a.ManualEpisode != "" {
+		return "u/" + a.ManualEpisode
+	}
+	return a.ManagedMember.Episode
 }
 
 // Fingerprint returns the fingerprint of the alert's labels, computed at

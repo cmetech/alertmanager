@@ -15,6 +15,7 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -52,6 +53,7 @@ import (
 	"github.com/prometheus/alertmanager/config"
 	"github.com/prometheus/alertmanager/dispatch"
 	"github.com/prometheus/alertmanager/eventrecorder"
+	"github.com/prometheus/alertmanager/inhibit"
 	"github.com/prometheus/alertmanager/labelset"
 	"github.com/prometheus/alertmanager/marker"
 	"github.com/prometheus/alertmanager/matcher/compat"
@@ -66,11 +68,15 @@ var tracer = tracing.NewTracer("github.com/prometheus/alertmanager/api/v2")
 
 // API represents an Alertmanager API v2.
 type API struct {
-	peer        cluster.ClusterPeer
-	silences    *silence.Silences
-	alerts      provider.Alerts
-	alertGroups groupsFn
-	uptime      time.Time
+	managedOwner    *managedOwner
+	registry        prometheus.Registerer
+	actionOwner     *nativeActionOwner
+	actionForbidden map[string][]byte
+	peer            cluster.ClusterPeer
+	silences        *silence.Silences
+	alerts          provider.Alerts
+	alertGroups     groupsFn
+	uptime          time.Time
 
 	// mtx protects alertmanagerConfig, setAlertStatus and route.
 	mtx sync.RWMutex
@@ -89,6 +95,8 @@ type API struct {
 	timingDuration    prometheus.Observer
 
 	Handler                     http.Handler
+	conversionAdmissionHandler  http.Handler
+	conversionCallbackKey       []byte
 	silenceMutationKey          []byte
 	silenceMutationGuardEnabled bool
 
@@ -119,6 +127,7 @@ func NewAPI(
 		silences:    silences,
 		logger:      l,
 		m:           metrics.NewAlerts(r),
+		registry:    r,
 		uptime:      time.Now(),
 	}
 	if r != nil {
@@ -146,6 +155,17 @@ func NewAPI(
 		return docui.ServeSpec(swaggerSpec.Raw(), swaggerContext.RoutesHandler(b), docui.WithSpecPath("/swagger.json"))
 	}
 
+	// actionRoutes authenticates the original request bytes before Swagger binding.
+	// A parsed operation has no authority to invoke the owner independently.
+	openAPI.AlertExecuteOscarActionHandler = alert_ops.ExecuteOscarActionHandlerFunc(func(alert_ops.ExecuteOscarActionParams) middleware.Responder {
+		return alert_ops.NewExecuteOscarActionUnauthorized()
+	})
+	openAPI.AlertGetOscarActionHandler = alert_ops.GetOscarActionHandlerFunc(func(alert_ops.GetOscarActionParams) middleware.Responder {
+		return alert_ops.NewGetOscarActionUnauthorized()
+	})
+	openAPI.AlertGetOscarActionEligibilityHandler = alert_ops.GetOscarActionEligibilityHandlerFunc(func(alert_ops.GetOscarActionEligibilityParams) middleware.Responder {
+		return alert_ops.NewGetOscarActionEligibilityUnauthorized()
+	})
 	openAPI.AlertGetOscarAlertsPageHandler = alert_ops.GetOscarAlertsPageHandlerFunc(api.getOscarAlertsPageHandler)
 	openAPI.AlertGetAlertsHandler = alert_ops.GetAlertsHandlerFunc(api.getAlertsHandler)
 	openAPI.AlertPostAlertsHandler = alert_ops.PostAlertsHandlerFunc(api.postAlertsHandler)
@@ -164,6 +184,7 @@ func NewAPI(
 		api.Handler = oscarSilenceMutationGuard(api.Handler, silenceMutationKey[0])
 	}
 
+	api.InstallConversionAdmission(nil)
 	return &api, nil
 }
 
@@ -339,6 +360,12 @@ func (api *API) getAlertsHandler(params alert_ops.GetAlertsParams) middleware.Re
 			break
 		}
 
+		if readManaged, _ := params.HTTPRequest.Context().Value(managedReadKey{}).(string); readManaged == "" {
+			alrt = api.actionView(alrt)
+			if alrt == nil {
+				continue
+			}
+		}
 		routes := api.route.Match(alrt.Labels)
 		receivers := make([]string, 0, len(routes))
 		for _, r := range routes {
@@ -382,6 +409,49 @@ func (api *API) postAlertsHandler(params alert_ops.PostAlertsParams) middleware.
 	defer span.End()
 
 	alerts := OpenAPIAlertsToAlerts(ctx, params.Alerts)
+	actor := conversionActor(params.HTTPRequest.Context())
+	var managedProof string
+	for i := range alerts {
+		delete(alerts[i].Labels, "__oscar_managed_native")
+		delete(alerts[i].Annotations, "__oscar_managed_native")
+		delete(alerts[i].Labels, managedAnnotation)
+		if proof, present := alerts[i].Annotations[managedAnnotation]; present {
+			delete(alerts[i].Annotations, managedAnnotation)
+			if actor != "" {
+				labels := alerts[i].Labels
+				if len(alerts) != 1 || !validManagedOperation(string(proof), actor, time.Now().Unix()) ||
+					!managedPairMatches(string(proof), alerts[i].StartsAt, string(labels["node"]), string(labels["source_id"]), string(labels["correlation_key"]), string(labels["alert_type"]), string(labels["is_resolution"])) {
+					return alert_ops.NewPostAlertsBadRequest().WithPayload("invalid managed operation")
+				}
+				if actor == "smtpreceiver" && hasManagedFingerprintFields(alerts[i]) {
+					return alert_ops.NewPostAlertsBadRequest().WithPayload("invalid managed fingerprint contribution")
+				}
+				if capsule := string(alerts[i].Annotations[conversionAnnotation]); capsule != "" && capsuleProducer(capsule) != actor {
+					return alert_ops.NewPostAlertsBadRequest().WithPayload("invalid managed fingerprint contribution")
+				}
+				// A source clock ahead of native time can put the original start
+				// beyond the expiry synthesized below, including on signed reads.
+				if api.managedOwner == nil || !api.managedOwner.ready.Load() || alerts[i].StartsAt.After(time.Now()) {
+					return middleware.ResponderFunc(func(w http.ResponseWriter, _ runtime.Producer) {
+						http.Error(w, "managed publication unavailable", http.StatusServiceUnavailable)
+					})
+				}
+				managedProof = string(proof)
+			}
+		}
+		if actor == "smtpreceiver" && managedProof == "" {
+			return alert_ops.NewPostAlertsBadRequest().WithPayload("managed operation required")
+		}
+		capsule := string(alerts[i].Annotations[conversionAnnotation])
+		if actor != "alertmanager-resolution" {
+			delete(alerts[i].Annotations, "__oscar_fingerprint_conversion_resolution")
+		}
+		if actor == "" {
+			delete(alerts[i].Annotations, conversionAnnotation)
+		} else if actor != "alertmanager-resolution" && capsule != "" && capsuleProducer(capsule) != actor {
+			return alert_ops.NewPostAlertsBadRequest().WithPayload("conversion producer mismatch")
+		}
+	}
 
 	now := time.Now()
 
@@ -435,7 +505,55 @@ func (api *API) postAlertsHandler(params alert_ops.PostAlertsParams) middleware.
 		}
 		validAlerts = append(validAlerts, storedAlert)
 	}
-	if err := api.alerts.Put(ctx, validAlerts...); err != nil {
+	if path, _ := ctx.Value(managedReadKey{}).(string); path != "" {
+		if managedProof == "" || validationErrs != nil || len(validAlerts) != 1 {
+			return alert_ops.NewPostAlertsBadRequest().WithPayload("invalid managed source read")
+		}
+		state, err := api.managedOwner.read(ctx, []byte(managedProof), path == managedConfirmPath)
+		return middleware.ResponderFunc(func(w http.ResponseWriter, _ runtime.Producer) {
+			if err != nil {
+				http.Error(w, "managed evidence unavailable", 503)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(state)
+		})
+	}
+	if managedProof != "" {
+		if validationErrs != nil || len(validAlerts) != 1 {
+			return alert_ops.NewPostAlertsBadRequest().WithPayload("invalid managed alert")
+		}
+		result, err := api.managedOwner.publish(ctx, []byte(managedProof), validAlerts[0])
+		return middleware.ResponderFunc(func(w http.ResponseWriter, _ runtime.Producer) {
+			if err != nil {
+				http.Error(w, "managed publication unavailable", 503)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if result == "episode_closed" {
+				_, _ = w.Write([]byte(`{"status":"filtered","reason":"episode_closed"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"forwarded"}`))
+		})
+	}
+	var putErr error
+	if actor == "alertmanager-resolution" {
+		if validationErrs != nil {
+			return alert_ops.NewPostAlertsBadRequest().WithPayload("invalid conversion resolution batch")
+		}
+		resolver, ok := api.alerts.(interface {
+			PutResolvedConversion(context.Context, ...*alert.Alert) error
+		})
+		if !ok {
+			return alert_ops.NewPostAlertsBadRequest().WithPayload("conversion resolution unavailable")
+		}
+		putErr = resolver.PutResolvedConversion(ctx, validAlerts...)
+	} else {
+		putErr = api.alerts.Put(ctx, validAlerts...)
+	}
+	if err := putErr; err != nil {
 		message := "Failed to create alerts"
 		logger.Error(message, "err", err)
 		span.SetStatus(codes.Error, message)
@@ -542,7 +660,7 @@ func (api *API) getAlertGroupsHandler(params alertgroup_ops.GetAlertGroupsParams
 		}
 
 		for _, alrt := range alertGroup.Alerts {
-			fp := alrt.Fingerprint()
+			fp := alrt.ProviderSource().Fingerprint()
 			receivers := allReceivers[fp]
 			status, ok := alertGroup.AlertStatuses[fp]
 			if !ok {
@@ -565,6 +683,7 @@ func (api *API) getAlertGroupsHandler(params alertgroup_ops.GetAlertGroupsParams
 // from the read path.
 func predictAlertStatus(ctx context.Context, setAlertStatus setAlertStatusFn, a *alert.Alert) alert.AlertStatus {
 	var c statusCollector
+	ctx = inhibit.WithProviderFingerprint(ctx, a.ProviderSource().Fingerprint())
 	setAlertStatus(marker.WithContext(ctx, &c), a.LabelSet())
 	return c.status()
 }
@@ -1006,8 +1125,8 @@ func getSwaggerSpec() (*loads.Document, *analysis.Spec, error) {
 		return swaggerSpecCache, swaggerSpecAnalysisCache, nil
 	}
 
-	// Load embedded swagger file.
-	swaggerSpec, err := loads.Analyzed(restapi.SwaggerJSON, "")
+	// The flattened spec preserves explicit zero bounds lost in go-swagger's original-spec copy.
+	swaggerSpec, err := loads.Analyzed(restapi.FlatSwaggerJSON, "")
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load embedded swagger file: %w", err)
 	}

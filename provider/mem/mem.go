@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,7 +46,13 @@ var tracer = tracing.NewTracer("github.com/prometheus/alertmanager/provider/mem"
 type Alerts struct {
 	cancel context.CancelFunc
 
-	mtx sync.Mutex
+	mtx         sync.Mutex
+	stamps      map[string]provider.ManagedStamp
+	manualFinal map[string]bool
+	handoff     atomic.Pointer[orderedHandoff]
+	shutdown    <-chan struct{}
+	owners      map[model.Fingerprint]string
+	variants    map[string]map[model.Fingerprint]bool
 
 	alerts *store.Alerts
 
@@ -53,8 +60,12 @@ type Alerts struct {
 	next      int
 
 	callback                               AlertStoreCallback
+	actionObserver                         func(string, *alert.Alert, bool)
 	observer                               StateObserver
 	heartbeatProbe                         atomic.Bool
+	kept                                   atomic.Pointer[keptResolves]
+	passKept                               int
+	passOldest                             time.Time
 	putWait, putHold, gcHold, snapshotHold prometheus.Histogram
 	heartbeatContention                    prometheus.Counter
 
@@ -80,6 +91,85 @@ func (a *Alerts) SetStateObserver(observer StateObserver) {
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
 	a.observer = observer
+}
+
+// SetActionObserver installs the bounded in-memory lifecycle handoff before serving.
+// The observer must never wait for persistence or acquire a lock across I/O.
+func (a *Alerts) SetActionObserver(fn func(string, *alert.Alert, bool)) {
+	a.mtx.Lock()
+	defer a.mtx.Unlock()
+	a.actionObserver = fn
+	if fn != nil {
+		// Installation normally precedes ingestion. Embedded providers may
+		// already contain residents; replay only their current owner variant.
+		for _, s := range a.alerts.List() {
+			fp := s.Fingerprint()
+			owner := a.owners[fp]
+			if owner == "" || a.variants[owner][fp] {
+				fn(owner, s, false)
+			}
+		}
+	}
+}
+
+// SetGCRetain keeps a resolved alert past GC while keep returns true. The
+// predicate runs under the provider mutex and must not block or acquire it.
+func (a *Alerts) SetGCRetain(keep func(*alert.Alert) bool) {
+	a.alerts.SetGCRetain(func(s *alert.Alert) bool {
+		if !keep(s) {
+			return false
+		}
+		a.passKept++
+		if a.passOldest.IsZero() || s.EndsAt.Before(a.passOldest) {
+			a.passOldest = s.EndsAt
+		}
+		return true
+	})
+}
+
+type keptResolves struct {
+	n      int
+	oldest time.Time
+}
+
+// KeptResolves returns how many resolved alerts the last GC pass kept and the
+// resolution time of the oldest (zero when none).
+func (a *Alerts) KeptResolves() (int, time.Time) {
+	if k := a.kept.Load(); k != nil {
+		return k.n, k.oldest
+	}
+	return 0, time.Time{}
+}
+
+// ReadActionSource hands a current, provider-owned member to a bounded local reader.
+// A managed replacement may have a new fingerprint. Its applied owner key selects it.
+func (a *Alerts) ReadActionSource(owner, fingerprint string, read func(*alert.Alert)) {
+	a.mtx.Lock()
+	defer a.mtx.Unlock()
+	n, err := strconv.ParseUint(fingerprint, 16, 64)
+	if err != nil {
+		return
+	}
+	fp := model.Fingerprint(n)
+	if owner != "" {
+		found := false
+		for candidate, current := range a.variants[owner] {
+			if current {
+				fp = candidate
+				found = true
+				break
+			}
+		}
+		if !found {
+			return
+		}
+	}
+	if a.owners[fp] != owner {
+		return
+	}
+	if source, err := a.alerts.Get(fp); err == nil {
+		read(source)
+	}
 }
 
 // SnapshotWithSequence captures one owned copy and its sequence atomically.
@@ -222,6 +312,7 @@ func NewAlerts(
 	a := &Alerts{
 		alerts:     store.NewAlerts().WithPerAlertLimit(perAlertNameLimit),
 		cancel:     cancel,
+		shutdown:   ctx.Done(),
 		listeners:  map[int]listeningAlerts{},
 		next:       0,
 		logger:     l.With("component", "provider"),
@@ -279,7 +370,28 @@ func (a *Alerts) gcAlerts() []*alert.Alert {
 	a.mtx.Lock()
 	start := time.Now()
 	defer func() { observeDuration(a.gcHold, start); a.mtx.Unlock() }()
+	a.passKept, a.passOldest = 0, time.Time{}
 	deleted := a.alerts.GC()
+	a.kept.Store(&keptResolves{a.passKept, a.passOldest})
+	for _, old := range deleted {
+		fp := old.Fingerprint()
+		owner := a.owners[fp]
+		if a.actionObserver != nil && (owner == "" || a.variants[owner][fp]) {
+			a.actionObserver(owner, old, true)
+		}
+		if a.manualFinal[owner] && a.variants[owner][fp] && old.ManualTerminal {
+			delete(a.stamps, owner)
+			delete(a.manualFinal, owner)
+			a.variants[owner][fp] = false
+		}
+		if owner != "" && !a.variants[owner][fp] {
+			delete(a.owners, fp)
+			delete(a.variants[owner], fp)
+			if len(a.variants[owner]) == 0 {
+				delete(a.variants, owner)
+			}
+		}
+	}
 	if a.observer != nil {
 		for _, alrt := range deleted {
 			a.observer.Deleted(alrt)
@@ -289,6 +401,15 @@ func (a *Alerts) gcAlerts() []*alert.Alert {
 }
 
 func (a *Alerts) gcListeners() {
+	if stream := a.handoff.Load(); stream != nil {
+		// A committed batch holds subscriber channel references until its drain completes.
+		select {
+		case stream.turn <- struct{}{}:
+			defer func() { <-stream.turn }()
+		default:
+			return
+		}
+	}
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
 
@@ -388,12 +509,33 @@ func (a *Alerts) Get(fp model.Fingerprint) (*alert.Alert, error) {
 
 // Put adds the given alert to the set.
 func (a *Alerts) Put(ctx context.Context, alerts ...*alert.Alert) error {
+	if stream := a.handoff.Load(); stream != nil {
+		for _, incoming := range alerts {
+			if err := stream.acquire(ctx, a.shutdown); err != nil {
+				return err
+			}
+			a.mtx.Lock()
+			var messages []*provider.Alert
+			err := a.putLocked(ctx, &messages, incoming)
+			targets := a.subscribers()
+			a.mtx.Unlock()
+			a.drain(stream, targets, messages)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	wait := time.Now()
 	a.mtx.Lock()
 	start := time.Now()
 	observeDuration(a.putWait, wait)
 	defer func() { observeDuration(a.putHold, start); a.mtx.Unlock() }()
 
+	return a.putLocked(ctx, nil, alerts...)
+}
+
+func (a *Alerts) putLocked(ctx context.Context, messages *[]*provider.Alert, alerts ...*alert.Alert) error {
 	ctx, span := tracer.Start(ctx, "provider.mem.Put",
 		trace.WithAttributes(
 			attribute.Int("alerting.alerts.count", len(alerts)),
@@ -404,6 +546,9 @@ func (a *Alerts) Put(ctx context.Context, alerts ...*alert.Alert) error {
 
 	for _, alrt := range alerts {
 		fp := alrt.Fingerprint()
+		if a.owners[fp] != "" {
+			continue
+		}
 
 		existing := false
 
@@ -440,6 +585,9 @@ func (a *Alerts) Put(ctx context.Context, alerts ...*alert.Alert) error {
 			continue
 		}
 
+		if a.actionObserver != nil {
+			a.actionObserver("", alrt, false)
+		}
 		a.callback.PostStore(alrt, existing)
 		if a.observer != nil {
 			a.observer.Upserted(alrt)
@@ -458,6 +606,10 @@ func (a *Alerts) Put(ctx context.Context, alerts ...*alert.Alert) error {
 			Header: metadata,
 		}
 
+		if messages != nil {
+			*messages = append(*messages, msg)
+			continue
+		}
 		for _, l := range a.listeners {
 			select {
 			case l.alerts <- msg:
