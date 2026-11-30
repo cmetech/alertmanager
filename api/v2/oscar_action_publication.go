@@ -133,10 +133,12 @@ func sameResident(p EpisodeProjection, a *alert.Alert) bool {
 // truncation (the precision read back from the API or History) that ends no
 // earlier. A resolved episode qualifies only for a resolve.
 func adoptedStart(p EpisodeProjection, a *alert.Alert, closed bool) (time.Time, bool) {
+	if !(p.State == "firing" || p.State == "resolved" && closed) || p.ManagedOwner != nil || p.ManualOwner != nil ||
+		a.ManagedReceiver || a.ManualEpisode != "" || a.Annotations[conversionAnnotation] != "" {
+		return time.Time{}, false
+	}
 	start, err := time.Parse(time.RFC3339Nano, p.NativeVariant.StartsAt)
-	if err != nil || !(p.State == "firing" || p.State == "resolved" && closed) || p.ManagedOwner != nil || p.ManualOwner != nil ||
-		a.ManagedReceiver || a.ManualEpisode != "" || a.Annotations[conversionAnnotation] != "" ||
-		p.NativeVariant.Fingerprint != a.Fingerprint().String() || a.StartsAt.Equal(start) {
+	if err != nil || a.StartsAt.Equal(start) {
 		return start, false
 	}
 	if !closed {
@@ -285,14 +287,17 @@ func (o *nativeActionOwner) classifySlot(ctx context.Context, s *episodeSlot, a 
 		return nil, time.Time{}, err
 	}
 	p := s.projection
-	if start, ok := adoptedStart(p, a, a.Resolved()); ok && s.floorWrite == nil && !s.uncertain {
-		// flush applied this member's edges to the episode (nextUpdate).
-		return nil, start, reconcile
+	same := sameResident(p, a)
+	if !same && s.floorWrite == nil && !s.uncertain {
+		if start, ok := adoptedStart(p, a, a.Resolved()); ok {
+			// flush applied this member's edges to the episode (nextUpdate).
+			return nil, start, reconcile
+		}
 	}
 	if err := s.current(p, a, false); err != nil {
 		return nil, time.Time{}, err
 	}
-	if !sameResident(p, a) || s.floorWrite != nil || s.uncertain {
+	if !same || s.floorWrite != nil || s.uncertain {
 		return nil, time.Time{}, reconcile
 	}
 	if err := o.verifySource(ctx, a, p.State); err != nil {
