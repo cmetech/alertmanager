@@ -92,6 +92,7 @@ type nativeActions struct {
 	key                  []byte
 	logger               *slog.Logger
 	countHeld            func(error, bool) // journal metrics; nil when unbound
+	held                 int               // residents held for reconciliation
 }
 
 func newNativeActions(read func(string, string, func(*alert.Alert)), key []byte, logger *slog.Logger) *nativeActions {
@@ -628,7 +629,11 @@ func (a *nativeActions) prepare(ctx context.Context, g *actionGraph, receiver, n
 			continue
 		}
 		if !g.checkViews(ctx, source, []*alert.Alert{m, source}) {
-			hold(m, actionHeld)
+			if a.briefHold(ctx, source) {
+				hold(m, notify.Quiet(actionHeld)) // Logged at debug level unless another failure joins it.
+			} else {
+				hold(m, actionHeld)
+			}
 			continue
 		}
 		var p *v2.EpisodeProjection

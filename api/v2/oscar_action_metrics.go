@@ -85,9 +85,9 @@ func (m *actionMetrics) handoffBackpressure() {
 
 var heldCode = regexp.MustCompile(`^[A-Z][A-Z_]{0,63}$`)
 
-// heldReason bounds label cardinality: protocol reason codes pass through,
+// HeldReason bounds label cardinality: protocol reason codes pass through,
 // anything else (joined or free-text errors) is OTHER.
-func heldReason(err error) string {
+func HeldReason(err error) string {
 	var code actionError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -120,5 +120,5 @@ func (o *nativeActionOwner) CountHeld(err error, resolved bool) {
 	if resolved {
 		state = "resolved"
 	}
-	o.metrics.held.WithLabelValues(heldReason(err), state).Inc()
+	o.metrics.held.WithLabelValues(HeldReason(err), state).Inc()
 }

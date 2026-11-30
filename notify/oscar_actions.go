@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 
@@ -18,6 +19,41 @@ import (
 	"github.com/prometheus/alertmanager/alert"
 	"github.com/prometheus/alertmanager/nflog/nflogpb"
 )
+
+// Quiet marks an expected failure that is logged at debug level, such as a native
+// hold younger than one group interval. It keeps err's text and identity.
+func Quiet(err error) error { return quietError{err} }
+
+type quietError struct{ error }
+
+func (e quietError) Unwrap() error { return e.error }
+
+// quiet reports whether every failure in err's tree is marked Quiet.
+func quiet(err error) bool {
+	switch e := err.(type) { //nolint:errorlint // walks the whole tree, not the first match.
+	case quietError:
+		return true
+	case interface{ Unwrap() []error }:
+		for _, err := range e.Unwrap() {
+			if !quiet(err) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return quiet(e.Unwrap())
+	}
+	return false
+}
+
+// FailureLevel is the log level of a failed notification: debug when the context
+// was canceled (configuration reload or shutdown) or every failure is Quiet.
+func FailureLevel(ctx context.Context, err error) slog.Level {
+	if errors.Is(ctx.Err(), context.Canceled) || quiet(err) {
+		return slog.LevelDebug
+	}
+	return slog.LevelError
+}
 
 // SelectedAction describes one pending journal target of one provider member.
 // Invoke must acquire its durable entry claim and check validity before notifying.
