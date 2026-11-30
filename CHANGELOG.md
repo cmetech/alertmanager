@@ -1,7 +1,7 @@
 ## Unreleased — Show alerts held for reconciliation and log routine holds at debug level (OSC-403)
 
-- Added: `alertmanager_oscar_native_reconciliation_held` (alerts whose native classification failed
-  and is being retried) and `alertmanager_oscar_native_reconciliation_holds_total{reason}` (each
+- Added: `alertmanager_oscar_native_reconciliation_held` (alerts whose native classification failed,
+  or that a group flush found still unclassified) and `alertmanager_oscar_native_reconciliation_holds_total{reason}` (each
   failed classification, by the bounded reason code also used by `held_total`).
 - Added: an alert held for more than 5 minutes logs one WARN per 10 minutes, `Native alert held for
   reconciliation`, with `fingerprint`, `reason` and `age`. A hold starts at the first failed

@@ -38,7 +38,7 @@ func registerLedgerMetrics(reg prometheus.Registerer, a *nativeActions) {
 	}
 	f.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "alertmanager_oscar_native_reconciliation_held",
-		Help: "Alerts currently held for reconciliation: their native classification failed and is being retried.",
+		Help: "Alerts currently held for reconciliation: their native classification failed, or a group flush found them still unclassified.",
 	}, func() float64 {
 		a.mu.RLock()
 		defer a.mu.RUnlock()
