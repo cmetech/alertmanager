@@ -248,6 +248,11 @@ func TestOscarActionRestartResendThroughApp(t *testing.T) {
 	clear := time.Now().UTC()
 	n.post(clear, clear)
 	n.resolved()
+	// A second receiver's later start=end clear repeats the closure only.
+	again := time.Now().UTC()
+	n.post(again, again)
+	time.Sleep(2 * time.Second)
+	n.resolved()
 }
 
 // AC-1, AC-2: repeated reports while boot recovery is incomplete reach the
