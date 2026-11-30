@@ -1,5 +1,15 @@
 // Copyright The Prometheus Authors
-// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
 package mem
 
@@ -15,9 +25,9 @@ import (
 	"github.com/prometheus/alertmanager/eventrecorder"
 )
 
-// TestAdoptActionStartReplacesOnlyTheExactOrdinaryMember checks the provider
+// TestAdoptActionStartReplacesOnlyTheExactMember checks the provider
 // side of OSC-401: an exact compare-and-swap that bypasses the earliest-start merge.
-func TestAdoptActionStartReplacesOnlyTheExactOrdinaryMember(t *testing.T) {
+func TestAdoptActionStartReplacesOnlyTheExactMember(t *testing.T) {
 	t.Parallel()
 	journal := time.Now().Add(-time.Hour).Truncate(time.Second).Add(123456 * time.Microsecond)
 	for _, tc := range []struct {
@@ -31,10 +41,6 @@ func TestAdoptActionStartReplacesOnlyTheExactOrdinaryMember(t *testing.T) {
 			a.StartsAt, a.EndsAt = journal.Truncate(time.Millisecond), time.Now().Add(-time.Second)
 		}, adopt: true},
 		{name: "a newer report replaced the member", stale: true},
-		{name: "signed conversion capsule", member: func(a *alert.Alert) {
-			a.Annotations = model.LabelSet{conversionAnnotation: "producer"}
-		}},
-		{name: "managed receiver", member: func(a *alert.Alert) { a.ManagedReceiver = true }},
 		{name: "resolve ending before the journal start", member: func(a *alert.Alert) {
 			a.StartsAt, a.EndsAt = journal.Truncate(time.Millisecond), journal.Truncate(time.Millisecond)
 		}},

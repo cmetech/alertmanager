@@ -133,7 +133,7 @@ func sameResident(p EpisodeProjection, a *alert.Alert) bool {
 // truncation (the precision read back from the API or History) that ends no
 // earlier. A resolved episode qualifies only for a resolve. Zero means none.
 func adoptedStart(p EpisodeProjection, a *alert.Alert, closed bool) time.Time {
-	if !(p.State == "firing" || p.State == "resolved" && closed) || p.ManagedOwner != nil || p.ManualOwner != nil ||
+	if p.State != "firing" && (p.State != "resolved" || !closed) || p.ManagedOwner != nil || p.ManualOwner != nil ||
 		a.ManagedReceiver || a.ManualEpisode != "" || a.Annotations[conversionAnnotation] != "" {
 		return time.Time{}
 	}
