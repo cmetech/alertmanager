@@ -129,6 +129,7 @@ func TestOscarActionRestartResendAdoptsJournalStart(t *testing.T) {
 		{"AC-2 resolved with a millisecond-truncated start", func(j time.Time) time.Time { return j.Truncate(time.Millisecond) }, func(j time.Time) time.Time { return j.Add(time.Minute) }, "resolved"},
 		{"AC-3 firing with an earlier start", func(j time.Time) time.Time { return j.Add(-30 * time.Second) }, nil, ""},
 		{"AC-3 firing with a millisecond-truncated start", func(j time.Time) time.Time { return j.Truncate(time.Millisecond) }, nil, ""},
+		{"AC-3 resolved ending before the journal start", func(j time.Time) time.Time { return j.Truncate(time.Millisecond) }, func(j time.Time) time.Time { return j.Truncate(time.Millisecond) }, ""},
 		{"AC-3 resolved before the millisecond floor", func(j time.Time) time.Time { return j.Truncate(time.Millisecond).Add(-time.Millisecond) }, func(j time.Time) time.Time { return j.Add(time.Minute) }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,7 +274,7 @@ func BenchmarkOscarActionAdoptionPath(b *testing.B) {
 	b.Run("predicate", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, ok := adoptedStart(p, a, false); !ok {
+			if adoptedStart(p, a, false).IsZero() {
 				b.Fatal("not adopted")
 			}
 		}

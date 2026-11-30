@@ -131,36 +131,40 @@ func sameResident(p EpisodeProjection, a *alert.Alert) bool {
 // differs, as after a native restart (OSC-401): a firing report at or after
 // the start of a firing episode, or a resolve at or after its millisecond
 // truncation (the precision read back from the API or History) that ends no
-// earlier. A resolved episode qualifies only for a resolve.
-func adoptedStart(p EpisodeProjection, a *alert.Alert, closed bool) (time.Time, bool) {
+// earlier. A resolved episode qualifies only for a resolve. Zero means none.
+func adoptedStart(p EpisodeProjection, a *alert.Alert, closed bool) time.Time {
 	if !(p.State == "firing" || p.State == "resolved" && closed) || p.ManagedOwner != nil || p.ManualOwner != nil ||
 		a.ManagedReceiver || a.ManualEpisode != "" || a.Annotations[conversionAnnotation] != "" {
-		return time.Time{}, false
+		return time.Time{}
 	}
 	start, err := time.Parse(time.RFC3339Nano, p.NativeVariant.StartsAt)
-	if err != nil || a.StartsAt.Equal(start) {
-		return start, false
+	floor := start
+	if closed {
+		floor = start.Truncate(time.Millisecond)
 	}
-	if !closed {
-		return start, !a.StartsAt.Before(start)
+	if err != nil || a.StartsAt.Equal(start) || a.StartsAt.Before(floor) || closed && a.EndsAt.Before(start) {
+		return time.Time{}
 	}
-	return start, !a.StartsAt.Before(start.Truncate(time.Millisecond)) && !a.EndsAt.Before(start)
-}
-
-type noStartAdoptionKey struct{}
-
-// adopt replaces the exact provider member with a copy carrying the journal
-// start, which a resident merge would have kept. Only the resident recovery
-// worker adopts; it holds no lock. The replacement is classified on its own turn.
-func (o *nativeActionOwner) adopt(ctx context.Context, a *alert.Alert, start time.Time) {
-	if o.adoptStart != nil && ctx.Value(noStartAdoptionKey{}) == nil && o.live(ctx) {
-		o.adoptStart(ctx, a, start)
-	}
+	return start
 }
 
 // ClassifyResident never creates an episode. A clean restored read can publish
 // without allocating mutable coordination state. Ambiguous identity stays held.
+// The resident recovery worker, which holds no lock, also adopts a journal start.
 func (o *nativeActionOwner) ClassifyResident(ctx context.Context, epoch uint64, a *alert.Alert) (*EpisodeProjection, error) {
+	return o.classifyResident(ctx, epoch, a, true)
+}
+
+// classifyResident adopts only when adopt is set. Adoption replaces the exact
+// provider member with a copy carrying the journal start, which a resident
+// merge would have kept; the replacement is classified on its own turn.
+func (o *nativeActionOwner) classifyResident(ctx context.Context, epoch uint64, a *alert.Alert, adopt bool) (*EpisodeProjection, error) {
+	var start time.Time
+	defer func() {
+		if !start.IsZero() && adopt && o.adoptStart != nil && o.live(ctx) {
+			o.adoptStart(ctx, a, start)
+		}
+	}()
 	ctx = o.withEpoch(context.WithValue(ctx, actionEpochKey{}, epoch))
 	if !o.live(ctx) || a == nil {
 		return nil, unavailable
@@ -187,11 +191,31 @@ func (o *nativeActionOwner) ClassifyResident(ctx context.Context, epoch uint64, 
 	// intermediate lifecycle edge needs independent reconciliation.
 
 	if s != nil {
-		p, start, err := o.classifySlot(ctx, s, a)
-		if !start.IsZero() {
-			o.adopt(ctx, a, start)
+		s.turn.Lock()
+		defer s.turn.Unlock() // Runs before the adoption deferred above.
+		if s.latest() != a || s.projection.ID == "" && s.next == nil {
+			return nil, reconcile
 		}
-		return p, err
+		if err := o.flush(ctx, s); err != nil {
+			return nil, err
+		}
+		p := s.projection
+		same := sameResident(p, a)
+		if !same && s.floorWrite == nil && !s.uncertain {
+			if start = adoptedStart(p, a, a.Resolved()); !start.IsZero() {
+				return nil, reconcile // flush applied this member's edges (nextUpdate).
+			}
+		}
+		if err := s.current(p, a, false); err != nil {
+			return nil, err
+		}
+		if !same || s.floorWrite != nil || s.uncertain {
+			return nil, reconcile
+		}
+		if err := o.verifySource(ctx, a, p.State); err != nil {
+			return nil, err
+		}
+		return &p, nil
 	}
 	if hand != nil {
 		return nil, reconcile
@@ -225,10 +249,8 @@ func (o *nativeActionOwner) ClassifyResident(ctx context.Context, epoch uint64, 
 			managedTimeout := managed && p.ManagedOwner.Generation == a.ManagedMember.Generation &&
 				(a.ManagedOperationKind == "raise" || a.ManagedOperationKind == "update")
 			ordinary := !a.ManagedReceiver && p.ManagedOwner == nil
-			if start, ok := adoptedStart(*p, a, a.Resolved()); ok {
-				// Nothing native is resident for this open episode.
-				o.adopt(ctx, a, start)
-				return nil, reconcile
+			if start = adoptedStart(*p, a, a.Resolved()); !start.IsZero() {
+				return nil, reconcile // Nothing native is resident for this open episode.
 			}
 			expired := (ordinary || managedTimeout) && a.Resolved() && sameVariant(p.NativeVariant, variantOf(a))
 			if p.State != "firing" || (!successor && !expired) {
@@ -273,37 +295,6 @@ func (o *nativeActionOwner) ClassifyResident(ctx context.Context, epoch uint64, 
 		return nil, unavailable
 	}
 	return p, nil
-}
-
-// classifySlot classifies a resident with a mutable episode slot. A non-zero
-// start asks the caller to adopt it outside the episode turn.
-func (o *nativeActionOwner) classifySlot(ctx context.Context, s *episodeSlot, a *alert.Alert) (*EpisodeProjection, time.Time, error) {
-	s.turn.Lock()
-	defer s.turn.Unlock()
-	if s.latest() != a || s.projection.ID == "" && s.next == nil {
-		return nil, time.Time{}, reconcile
-	}
-	if err := o.flush(ctx, s); err != nil {
-		return nil, time.Time{}, err
-	}
-	p := s.projection
-	same := sameResident(p, a)
-	if !same && s.floorWrite == nil && !s.uncertain {
-		if start, ok := adoptedStart(p, a, a.Resolved()); ok {
-			// flush applied this member's edges to the episode (nextUpdate).
-			return nil, start, reconcile
-		}
-	}
-	if err := s.current(p, a, false); err != nil {
-		return nil, time.Time{}, err
-	}
-	if !same || s.floorWrite != nil || s.uncertain {
-		return nil, time.Time{}, reconcile
-	}
-	if err := o.verifySource(ctx, a, p.State); err != nil {
-		return nil, time.Time{}, err
-	}
-	return &p, time.Time{}, nil
 }
 
 // Allocate and seed under the exact pointer gate, retrying capacity outside
@@ -445,7 +436,7 @@ func (o *nativeActionOwner) residentEpisode(ctx context.Context, ref EpisodeRef)
 		return nil, unverified
 	}
 	epoch, _ := PublicationToken(ctx)
-	p, err := o.ClassifyResident(context.WithValue(ctx, noStartAdoptionKey{}, true), epoch, a)
+	p, err := o.classifyResident(ctx, epoch, a, false)
 	if err != nil {
 		return nil, err
 	}
