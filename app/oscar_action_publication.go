@@ -11,6 +11,7 @@ import (
 
 	"github.com/prometheus/alertmanager/alert"
 	v2 "github.com/prometheus/alertmanager/api/v2"
+	"github.com/prometheus/alertmanager/notify"
 )
 
 // A resident follows one provider-owned pointer. The list is also the fair
@@ -24,6 +25,7 @@ type actionResident struct {
 	order, revision, epoch, recordEpoch uint64
 	unknown                             bool
 	retry                               time.Time
+	heldSince, warned                   time.Time // reconciliation hold: first failed classification, last WARN
 	place                               *list.Element
 }
 
@@ -217,6 +219,7 @@ func (a *nativeActions) ObserveSource(owner string, source *alert.Alert, closed,
 				}
 			}
 			a.order.Remove(r.place)
+			a.releaseLocked(r)
 			delete(a.residents, key)
 			return previous, r.direct
 		}
@@ -231,6 +234,9 @@ func (a *nativeActions) ObserveSource(owner string, source *alert.Alert, closed,
 	r.source = source
 	r.revision++
 	r.unknown = possible
+	if !possible {
+		a.releaseLocked(r)
+	}
 	if g := a.graph; g != nil {
 		r.epoch = g.epoch
 		if possible {
@@ -404,7 +410,7 @@ func (a *nativeActions) recoverOne(g *actionGraph) bool {
 		}
 		r = g.cursor.Value.(*actionResident)
 		g.cursor = g.cursor.Next()
-	} else if e := g.dirty.Front(); e != nil && !time.Now().Before(e.Value.(*actionResident).retry) {
+	} else if e := g.due(); e != nil {
 		r = e.Value.(*actionResident)
 		g.dirty.Remove(e)
 		delete(g.queued, r)
@@ -451,16 +457,14 @@ func (a *nativeActions) recoverOne(g *actionGraph) bool {
 		return true
 	}
 	if err != nil {
-		r.retry = time.Now().Add(time.Second)
-		g.enqueue(r)
+		a.retryLocked(g, r, err)
 		return true
 	}
 	var member *alert.Alert
 	if p != nil {
 		member, err = effectiveMember(source, *p)
 		if err != nil {
-			r.retry = time.Now().Add(time.Second)
-			g.enqueue(r)
+			a.retryLocked(g, r, err)
 			return true
 		}
 	} else {
@@ -478,8 +482,7 @@ func (a *nativeActions) installMemberLocked(g *actionGraph, r *actionResident, p
 				old.p.SeverityRevision == p.SeverityRevision && old.p.Floor != p.Floor || old.p.LifecycleSeq == p.LifecycleSeq && old.p.State != p.State ||
 				old.p.State == "resolved" && p.State != "resolved") {
 			a.uncertainLocked(r)
-			r.retry = time.Now().Add(time.Second)
-			g.enqueue(r)
+			a.retryLocked(g, r, actionHeld)
 			return false
 		}
 	}
@@ -508,7 +511,65 @@ func (a *nativeActions) installMemberLocked(g *actionGraph, r *actionResident, p
 	g.dispatcher.ReplaceProjection(g.ctx, old, member)
 	r.routed, r.routedGeneration, r.unknown, r.epoch = member, g.generation, false, g.epoch
 	r.revision++
+	a.releaseLocked(r)
 	return true
+}
+
+// due returns the first queued resident whose retry time has passed, so a
+// backed-off resident never delays the ones queued behind it. The queue holds
+// at most 256 residents.
+func (g *actionGraph) due() *list.Element {
+	if g.dirty.Len() == 0 {
+		return nil
+	}
+	now := time.Now()
+	for e := g.dirty.Front(); e != nil; e = e.Next() {
+		if !now.Before(e.Value.(*actionResident).retry) {
+			return e
+		}
+	}
+	return nil
+}
+
+// retryLocked keeps r held for reconciliation after a failed classification and
+// queues its next try: 1 s after the first failure, then after the hold's age
+// (1, 1, 2, 4, 8, 16 s), at most 30 s. A re-send (ObserveSource) or an OSCAR
+// publication still reclassifies or installs it at once. Once held for more than
+// 5 minutes, it logs one WARN per 10 minutes.
+func (a *nativeActions) retryLocked(g *actionGraph, r *actionResident, err error) {
+	now := time.Now()
+	if r.heldSince.IsZero() {
+		r.heldSince = now
+		a.held++
+	}
+	age := now.Sub(r.heldSince)
+	r.retry = now.Add(min(max(age, time.Second), 30*time.Second))
+	reason := v2.HeldReason(err)
+	a.ledgerMetrics.heldForReconciliation(reason)
+	if age > 5*time.Minute && now.Sub(r.warned) >= 10*time.Minute {
+		r.warned = now
+		a.logger.Warn("Native alert held for reconciliation", "fingerprint", r.source.Fingerprint().String(), "reason", reason, "age", age.Truncate(time.Second).String())
+	}
+	g.enqueue(r)
+}
+
+// releaseLocked ends r's reconciliation hold.
+func (a *nativeActions) releaseLocked(r *actionResident) {
+	if !r.heldSince.IsZero() {
+		r.heldSince, r.warned = time.Time{}, time.Time{}
+		a.held--
+	}
+}
+
+// briefHold reports whether a flush hold of source is routine: its resident is
+// held for reconciliation for less than one group interval, or has already moved
+// on to a newer source that the group has not received yet.
+func (a *nativeActions) briefHold(ctx context.Context, source *alert.Alert) bool {
+	interval, _ := notify.GroupInterval(ctx)
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	r := a.residents[residentKey(source.ActionOwner(), source)]
+	return r != nil && (r.unknown || r.source != source) && (r.heldSince.IsZero() || time.Since(r.heldSince) < interval)
 }
 
 // A journal turn pins the graph and epoch before any blocking work. The

@@ -1,3 +1,20 @@
+## Unreleased — Show alerts held for reconciliation and log routine holds at debug level (OSC-403)
+
+- Added: `alertmanager_oscar_native_reconciliation_held` (alerts whose native classification failed
+  and is being retried) and `alertmanager_oscar_native_reconciliation_holds_total{reason}` (each
+  failed classification, by the bounded reason code also used by `held_total`).
+- Added: an alert held for more than 5 minutes logs one WARN per 10 minutes, `Native alert held for
+  reconciliation`, with `fingerprint`, `reason` and `age`.
+- Changed: a held alert is retried 1 s after the first failure, then after the hold's age (1, 1, 2,
+  4, 8, 16 s) and at most every 30 s, instead of every second forever. A re-send or an OSCAR
+  publication still reclassifies or installs it at once, and a backed-off alert no longer delays
+  other alerts waiting for classification.
+- Changed: a group flush that fails only because its alerts are briefly held (held for less than
+  one `group_interval`, or a re-sent alert whose group has not yet received the new copy) logs
+  `Notify failed` and `Notify for alerts failed` at DEBUG instead of ERROR. A hold that lasts
+  longer, and every other failure, still logs at ERROR.
+- No wire, configuration or journal change. Rollback: the previous native image.
+
 ## Unreleased — Ordinary re-sends after a native restart keep their open episode (OSC-401)
 
 - Fixed: after a native restart, an ordinary (unsigned, unmanaged) alert re-sent with a new

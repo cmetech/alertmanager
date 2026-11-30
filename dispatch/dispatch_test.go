@@ -117,6 +117,9 @@ func TestAggrGroup(t *testing.T) {
 		if ri, ok := notify.RepeatInterval(ctx); !ok || ri != opts.RepeatInterval {
 			t.Errorf("wrong repeat interval: %q", ri)
 		}
+		if gi, ok := notify.GroupInterval(ctx); !ok || gi != opts.GroupInterval {
+			t.Errorf("wrong group interval: %q", gi)
+		}
 
 		batchCh <- batch{alerts: alerts, now: now}
 		return true
