@@ -59,7 +59,7 @@ func TestAdoptActionStartReplacesOnlyTheExactOrdinaryMember(t *testing.T) {
 			}
 			before, err := p.Get(a.Fingerprint())
 			require.NoError(t, err)
-			require.Equal(t, tc.adopt, p.AdoptActionStart(t.Context(), current, journal))
+			p.AdoptActionStart(t.Context(), current, journal)
 			after, err := p.Get(a.Fingerprint())
 			require.NoError(t, err)
 			if !tc.adopt {

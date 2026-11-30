@@ -251,9 +251,8 @@ func TestOscarActionRestartResendKeepsExactIdentity(t *testing.T) {
 			o := restartedOwner(t, j)
 			source := tc.source(journalStart)
 			o.readSource = func(_, _ string, read func(*alert.Alert)) { read(source) }
-			o.adoptStart = func(context.Context, *alert.Alert, time.Time) bool {
+			o.adoptStart = func(context.Context, *alert.Alert, time.Time) {
 				t.Error("exact-identity source adopted a journal start")
-				return false
 			}
 			p, err := o.ClassifyResident(t.Context(), 1, source)
 			tc.want(t, p, err)
@@ -261,4 +260,30 @@ func TestOscarActionRestartResendKeepsExactIdentity(t *testing.T) {
 			require.Zero(t, writes)
 		})
 	}
+}
+
+// BenchmarkOscarActionAdoptionPath measures the mismatch-only cost: the
+// predicate and the edge applied on the journal episode's variant.
+func BenchmarkOscarActionAdoptionPath(b *testing.B) {
+	now := time.Now()
+	labels := model.LabelSet{"alertname": "ReproX", "severity": "major"}
+	p := journalEpisode(labels.Fingerprint().String(), adoptionStart(), "firing")
+	a := alert.New(model.Alert{Labels: labels, StartsAt: now.Add(-time.Minute), EndsAt: now.Add(time.Hour)}, now, false)
+	o := newNativeActionOwner(defaultActionAuthority, nil, testActionDispatch{})
+	b.Run("predicate", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, ok := adoptedStart(p, a, false); !ok {
+				b.Fatal("not adopted")
+			}
+		}
+	})
+	b.Run("nextUpdate", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := o.nextUpdate(p, actionEvent{a, false}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
