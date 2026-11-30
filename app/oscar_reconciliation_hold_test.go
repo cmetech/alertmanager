@@ -228,7 +228,7 @@ func TestOscarReconciliationHoldAC2Warn(t *testing.T) {
 		r.heldSince = time.Now().Add(-age)
 		a.retryLocked(g, r, err)
 		var out []map[string]any
-		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
 			if line != "" {
 				var e map[string]any
 				require.NoError(t, json.Unmarshal([]byte(line), &e))
