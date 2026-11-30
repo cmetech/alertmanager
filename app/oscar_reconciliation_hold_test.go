@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -41,7 +42,7 @@ func startHeldNative(t *testing.T, stuck func(*alert.Alert) bool) *heldNative {
 	r := newTestReloader(t)
 	t.Cleanup(func() { _ = r.stop() })
 	h := &heldNative{t: t, reg: prometheus.NewRegistry()}
-	h.j = &recoveryFixture{classify: func(_ context.Context, _ uint64, s *alert.Alert) (*v2.EpisodeProjection, error) {
+	h.j = &recoveryFixture{candidate: func(*alert.Alert) bool { return true }, classify: func(_ context.Context, _ uint64, s *alert.Alert) (*v2.EpisodeProjection, error) {
 		if stuck(s) {
 			return nil, errReconcile
 		}
@@ -64,10 +65,23 @@ func heldSource(name string) *alert.Alert {
 	return alert.New(model.Alert{Labels: model.LabelSet{"alertname": model.LabelValue(name)}, StartsAt: now.Add(-time.Minute), EndsAt: now.Add(time.Hour)}, now, false)
 }
 
-func (h *heldNative) resident(s *alert.Alert) *actionResident {
+// held reads whether s's resident is held for reconciliation, and its next retry.
+func (h *heldNative) held(s *alert.Alert) (bool, time.Time) {
 	h.actions.mu.RLock()
 	defer h.actions.mu.RUnlock()
-	return h.actions.residents[residentKey(s.ActionOwner(), s)]
+	r := h.actions.residents[residentKey(s.ActionOwner(), s)]
+	if r == nil {
+		return false, time.Time{}
+	}
+	return !r.heldSince.IsZero(), r.retry
+}
+
+func (h *heldNative) isHeld(s *alert.Alert) func() bool {
+	return func() bool { held, _ := h.held(s); return held }
+}
+
+func (h *heldNative) gauge() float64 {
+	return gaugeValue(h.t, h.reg, "alertmanager_oscar_native_reconciliation_held")
 }
 
 // backdate moves the start of s's hold into the past.
@@ -88,43 +102,51 @@ func (h *heldNative) installed(s *alert.Alert) func() bool {
 func TestOscarReconciliationHoldAC1Metrics(t *testing.T) {
 	stuck := heldSource("Stuck")
 	var clear atomic.Bool
-	h := startHeldNative(t, func(s *alert.Alert) bool { return s == stuck && !clear.Load() })
+	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Stuck" && !clear.Load() })
 	h.actions.ObserveSource("", stuck, false, true)
-	require.Eventually(t, func() bool {
-		return gaugeValue(t, h.reg, "alertmanager_oscar_native_reconciliation_held") == 1
-	}, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return h.gauge() == 1 }, 5*time.Second, time.Millisecond)
 	require.GreaterOrEqual(t, testutil.ToFloat64(h.actions.ledgerMetrics.holds.WithLabelValues("ACTION_RECONCILIATION_REQUIRED")), 1.0)
 	require.Equal(t, 1, testutil.CollectAndCount(h.actions.ledgerMetrics.holds), "one reason label only")
 	clear.Store(true)
 	require.Eventually(t, h.installed(stuck), 5*time.Second, time.Millisecond)
-	require.Zero(t, gaugeValue(t, h.reg, "alertmanager_oscar_native_reconciliation_held"))
-	require.True(t, h.resident(stuck).heldSince.IsZero())
+	require.Zero(t, h.gauge())
+	require.False(t, h.isHeld(stuck)())
+
+	// The gauge also drops when a held alert is removed or re-sent untracked.
+	clear.Store(false)
+	again := heldSource("Stuck")
+	h.actions.ObserveSource("", again, false, true)
+	require.Eventually(t, func() bool { return h.gauge() == 1 }, 5*time.Second, time.Millisecond)
+	h.actions.ObserveSource("", again, true, false)
+	require.Zero(t, h.gauge(), "removed")
+	other := heldSource("Stuck")
+	h.actions.ObserveSource("", other, false, true)
+	require.Eventually(t, func() bool { return h.gauge() == 1 }, 5*time.Second, time.Millisecond)
+	h.actions.ObserveSource("", heldSource("Stuck"), false, false)
+	require.Zero(t, h.gauge(), "re-sent untracked")
 }
 
-// TestOscarReconciliationHoldAC3Backoff: the first retry follows after 1 s, later
-// retries after the hold's age (doubling), never more than 30 s apart.
+// TestOscarReconciliationHoldAC3Backoff: retries back off exponentially from
+// 1 s (the first retry is not delayed) to at most 30 s.
 func TestOscarReconciliationHoldAC3Backoff(t *testing.T) {
 	a := newNativeActions(nil, nil, slog.New(slog.DiscardHandler))
 	g := &actionGraph{}
 	r := &actionResident{source: heldSource("Backoff")}
-	retry := func() time.Duration {
+	for _, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second} {
 		a.mu.Lock()
-		defer a.mu.Unlock()
 		before := time.Now()
 		a.retryLocked(g, r, errReconcile)
-		return r.retry.Sub(before)
-	}
-	require.InDelta(t, time.Second, retry(), float64(50*time.Millisecond), "the first retry is not delayed")
-	require.Equal(t, 1, a.held)
-	require.Len(t, g.queued, 1)
-	for _, c := range []struct{ age, want time.Duration }{
-		{time.Second, time.Second}, {2 * time.Second, 2 * time.Second}, {4 * time.Second, 4 * time.Second},
-		{16 * time.Second, 16 * time.Second}, {31 * time.Second, 30 * time.Second}, {time.Hour, 30 * time.Second},
-	} {
-		r.heldSince = time.Now().Add(-c.age)
-		require.InDelta(t, c.want, retry(), float64(50*time.Millisecond), "age %s", c.age)
+		got := r.retry.Sub(before)
+		a.mu.Unlock()
+		require.InDelta(t, want, got, float64(50*time.Millisecond))
 	}
 	require.Equal(t, 1, a.held, "a held alert is counted once")
+	require.Len(t, g.queued, 1)
+	a.mu.Lock()
+	a.releaseLocked(r)
+	a.mu.Unlock()
+	require.Zero(t, a.held)
+	require.Zero(t, r.backoff, "the next hold starts at 1 s again")
 }
 
 // TestOscarReconciliationHoldAC3QueueAndRecovery: a backed-off alert delays
@@ -134,13 +156,11 @@ func TestOscarReconciliationHoldAC3QueueAndRecovery(t *testing.T) {
 	var clear atomic.Bool
 	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Stuck" && !clear.Load() })
 	h.actions.ObserveSource("", stuck, false, true)
-	require.Eventually(t, func() bool { r := h.resident(stuck); return r != nil && !r.heldSince.IsZero() }, 5*time.Second, time.Millisecond)
-	h.backdate(stuck, time.Hour)
-	require.Eventually(t, func() bool {
-		h.actions.mu.RLock()
-		defer h.actions.mu.RUnlock()
-		return time.Until(h.actions.residents[residentKey("", stuck)].retry) > 20*time.Second
-	}, 5*time.Second, time.Millisecond, "the stuck alert backs off to 30 s")
+	require.Eventually(t, h.isHeld(stuck), 5*time.Second, time.Millisecond)
+	h.actions.mu.Lock()
+	h.actions.residents[residentKey("", stuck)].backoff = 16 * time.Second
+	h.actions.mu.Unlock()
+	require.Eventually(t, func() bool { _, retry := h.held(stuck); return time.Until(retry) > 20*time.Second }, 5*time.Second, time.Millisecond, "the stuck alert backs off to 30 s")
 
 	fresh := heldSource("Fresh")
 	h.actions.ObserveSource("", fresh, false, true)
@@ -150,7 +170,47 @@ func TestOscarReconciliationHoldAC3QueueAndRecovery(t *testing.T) {
 	resent := heldSource("Stuck")
 	h.actions.ObserveSource("", resent, false, true)
 	require.Eventually(t, h.installed(resent), 2*time.Second, time.Millisecond, "a re-send is classified at once")
-	require.Zero(t, gaugeValue(t, h.reg, "alertmanager_oscar_native_reconciliation_held"))
+	require.Zero(t, h.gauge())
+}
+
+// TestOscarReconciliationHoldAC3Rescan: more held alerts than the 256-entry
+// queue keep their backoff through rescans.
+func TestOscarReconciliationHoldAC3Rescan(t *testing.T) {
+	var calls atomic.Int64
+	h := startHeldNative(t, func(s *alert.Alert) bool { calls.Add(1); return true })
+	sources := make([]*alert.Alert, 300)
+	for i := range sources {
+		sources[i] = heldSource(fmt.Sprintf("Stuck%03d", i))
+		h.actions.ObserveSource("", sources[i], false, true)
+	}
+	require.Eventually(t, func() bool { return h.gauge() == 300 }, 10*time.Second, time.Millisecond)
+	h.actions.mu.Lock()
+	for _, s := range sources {
+		r := h.actions.residents[residentKey("", s)]
+		r.backoff, r.retry = 30*time.Second, time.Now().Add(30*time.Second)
+	}
+	h.actions.mu.Unlock()
+	before := calls.Load()
+	time.Sleep(2 * time.Second)
+	require.LessOrEqual(t, calls.Load()-before, int64(10), "backed-off alerts are not reclassified by rescans")
+}
+
+// TestOscarReconciliationHoldAC3NewEpoch: a new lease epoch classifies held
+// alerts at once instead of waiting out their backoff.
+func TestOscarReconciliationHoldAC3NewEpoch(t *testing.T) {
+	stuck := heldSource("Stuck")
+	var clear atomic.Bool
+	h := startHeldNative(t, func(s *alert.Alert) bool { return s == stuck && !clear.Load() })
+	h.actions.ObserveSource("", stuck, false, true)
+	require.Eventually(t, h.isHeld(stuck), 5*time.Second, time.Millisecond)
+	h.actions.mu.Lock()
+	r := h.actions.residents[residentKey("", stuck)]
+	r.backoff, r.retry = 30*time.Second, time.Now().Add(30*time.Second)
+	h.actions.mu.Unlock()
+	clear.Store(true)
+	h.j.epoch.Store(2)
+	require.Eventually(t, h.installed(stuck), 3*time.Second, time.Millisecond)
+	require.Zero(t, h.gauge())
 }
 
 // TestOscarReconciliationHoldAC2Warn: one WARN per alert per 10 minutes once it
@@ -197,7 +257,7 @@ func TestOscarReconciliationHoldAC4BriefHoldIsQuiet(t *testing.T) {
 	stuck := heldSource("Stuck")
 	h := startHeldNative(t, func(s *alert.Alert) bool { return s == stuck })
 	h.actions.ObserveSource("", stuck, false, true)
-	require.Eventually(t, func() bool { r := h.resident(stuck); return r != nil && !r.heldSince.IsZero() }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, h.isHeld(stuck), 5*time.Second, time.Millisecond)
 	g := h.actions.snapshot()
 	flush := func(s *alert.Alert) error {
 		m := s.NotificationCopy(time.Now())
@@ -207,7 +267,7 @@ func TestOscarReconciliationHoldAC4BriefHoldIsQuiet(t *testing.T) {
 	}
 	err := flush(stuck)
 	require.ErrorIs(t, err, actionHeld)
-	require.Equal(t, "ACTION_RECONCILIATION_REQUIRED", err.Error())
+	require.EqualError(t, err, "ACTION_RECONCILIATION_REQUIRED")
 	require.Equal(t, slog.LevelDebug, notify.FailureLevel(t.Context(), err), "a hold younger than one group interval")
 	h.backdate(stuck, 2*time.Minute)
 	require.Equal(t, slog.LevelError, notify.FailureLevel(t.Context(), flush(stuck)), "a hold older than one group interval")
@@ -220,4 +280,25 @@ func TestOscarReconciliationHoldAC4BriefHoldIsQuiet(t *testing.T) {
 	err = flush(routine)
 	require.ErrorIs(t, err, actionHeld)
 	require.Equal(t, slog.LevelDebug, notify.FailureLevel(t.Context(), err), "a stale member of a re-sent alert")
+}
+
+// TestOscarReconciliationHoldAC4Unclassified: without a lease nothing is
+// classified; the first flush starts the hold, so a later flush logs at error
+// and the alert is counted as held.
+func TestOscarReconciliationHoldAC4Unclassified(t *testing.T) {
+	h := startHeldNative(t, func(*alert.Alert) bool { return false })
+	h.j.epoch.Store(0)
+	waiting := heldSource("Waiting")
+	h.actions.ObserveSource("", waiting, false, true)
+	g := h.actions.snapshot()
+	m := waiting.NotificationCopy(time.Now())
+	ctx := notify.WithGroupInterval(g.dispatcher.SelectedContext(t.Context(), g.routes, m), time.Minute)
+	flush := func() error {
+		_, err := h.actions.prepare(ctx, g, "team", "webhook", 0, []*alert.Alert{m}, func([]*alert.Alert) bool { return true })
+		return err
+	}
+	require.Equal(t, slog.LevelDebug, notify.FailureLevel(t.Context(), flush()))
+	require.InDelta(t, 1, h.gauge(), 0)
+	h.backdate(waiting, 2*time.Minute)
+	require.Equal(t, slog.LevelError, notify.FailureLevel(t.Context(), flush()))
 }

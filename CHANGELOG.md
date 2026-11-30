@@ -4,11 +4,13 @@
   and is being retried) and `alertmanager_oscar_native_reconciliation_holds_total{reason}` (each
   failed classification, by the bounded reason code also used by `held_total`).
 - Added: an alert held for more than 5 minutes logs one WARN per 10 minutes, `Native alert held for
-  reconciliation`, with `fingerprint`, `reason` and `age`.
-- Changed: a held alert is retried 1 s after the first failure, then after the hold's age (1, 1, 2,
-  4, 8, 16 s) and at most every 30 s, instead of every second forever. A re-send or an OSCAR
-  publication still reclassifies or installs it at once, and a backed-off alert no longer delays
-  other alerts waiting for classification.
+  reconciliation`, with `fingerprint`, `reason` and `age`. A hold starts at the first failed
+  classification, or at the first group flush that meets the alert still unclassified (for example
+  while the OSCAR lease is lost).
+- Changed: a held alert is retried 1 s after the first failure, then after 2, 4, 8 and 16 s and at
+  most every 30 s, instead of every second forever. A re-send, an OSCAR publication or a new lease
+  epoch still reclassifies or installs it at once. A backed-off alert no longer delays other alerts
+  waiting for classification, and a queue-overflow rescan keeps each alert's backoff.
 - Changed: a group flush that fails only because its alerts are briefly held (held for less than
   one `group_interval`, or a re-sent alert whose group has not yet received the new copy) logs
   `Notify failed` and `Notify for alerts failed` at DEBUG instead of ERROR. A hold that lasts
