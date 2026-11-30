@@ -236,7 +236,7 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 	started := c.epoch != epoch
 	if started {
 		c.epoch, c.activeAfter, c.keyAfter, c.activeDone, c.keysDone = epoch, "", "", false, false
-		c.started, c.pages, c.episodes, c.keys, c.reported = time.Now(), 0, 0, 0, false
+		c.started, c.pages, c.keys, c.reported = time.Now(), 0, 0, false
 		for _, s := range o.byKey {
 			invalidate = append(invalidate, s)
 		}
@@ -314,7 +314,6 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 				return err
 			}
 			c.activeAfter = p.ID
-			c.episodes++
 		}
 		c.activeDone = len(rows) < limit
 	}
@@ -589,7 +588,7 @@ func (o *nativeActionOwner) recoverAuthority(ctx context.Context, epoch uint64) 
 	o.bootCursor.reported = true
 	o.mu.Unlock()
 	if !c.reported {
-		o.logger.Info("native action recovery complete", "epoch", epoch, "pages", c.pages, "episodes", c.episodes, "keys", c.keys, "duration", time.Since(c.started))
+		o.logger.Info("native action recovery complete", "epoch", epoch, "pages", c.pages, "keys", c.keys, "duration", time.Since(c.started))
 	}
 	return nil
 }

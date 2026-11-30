@@ -9,7 +9,7 @@
   page, refusal of oversized, unordered or malformed pages, and complete recovery before entry.
   Lease renewal keeps its own goroutine and connections.
 - Observability: one INFO line `native action recovery started` (epoch) and one
-  `native action recovery complete` (epoch, pages, episodes, keys, duration) per recovery scan.
+  `native action recovery complete` (epoch, pages, keys, duration) per recovery scan.
 - No wire, configuration or journal change. Rollback: the previous native image.
 
 ## Unreleased — Back off the native operation recovery scan (OSC-174)
