@@ -279,17 +279,26 @@ func (a *App) setup(dial api.ActionDialer) error {
 
 	hostname, _ := os.Hostname()
 	var eventRec eventrecorder.Recorder
-	if ff.EnableEventRecorder() {
-		eventRec = eventrecorder.NewRecorderFromConfig(initialConf.EventRecorder, hostname, logger.With("component", "eventrecorder"), reg)
+	recorderConfig := initialConf.EventRecorder
+	if !ff.EnableEventRecorder() {
+		recorderConfig = eventrecorder.Config{}
 	}
+	recorderConfig, observationErr := eventrecorder.FixedObservationConfig(recorderConfig, eventrecorder.ObservationOptions{Enabled: opts.InhibitionObservations, URL: opts.InhibitionObservationURL, KeyFile: opts.InhibitionObservationKeyFile})
+	if observationErr != nil {
+		logger.Error("Inhibition observation sink unavailable", "err", observationErr)
+	}
+	if ff.EnableEventRecorder() || opts.InhibitionObservations {
+		eventRec = eventrecorder.NewRecorderFromConfig(recorderConfig, hostname, logger.With("component", "eventrecorder"), reg)
+	}
+	eventRec.SetObservationOptions(opts.InhibitionObservations, opts.InhibitionObservations && observationErr == nil)
 	a.onStop("event recorder", eventRec.Close)
 
 	recordCtx := eventrecorder.WithEventRecording(context.Background())
-	eventRec.RecordEvent(recordCtx, func() eventrecorder.EventData {
+	eventRec.RecordTypedEvent(recordCtx, "alertmanager_startup_event", func() eventrecorder.EventData {
 		return eventrecorder.NewAlertmanagerStartupEvent(version.Version, version.BuildContext())
 	})
 	a.onStop("shutdown event", func() error {
-		eventRec.RecordEvent(recordCtx, func() eventrecorder.EventData {
+		eventRec.RecordTypedEvent(recordCtx, "alertmanager_shutdown_event", func() eventrecorder.EventData {
 			return eventrecorder.NewAlertmanagerShutdownEvent()
 		})
 		return nil
@@ -402,6 +411,23 @@ func (a *App) setup(dial api.ActionDialer) error {
 		clusterPeer = peer
 	}
 
+	configLogger := logger.With("component", "configuration")
+	configCoordinator := config.NewCoordinator(
+		opts.ConfigFile,
+		reg,
+		configLogger,
+	)
+	a.coordinator = configCoordinator
+	configCoordinator.ConfigureObservations(eventRec, recorderConfig, opts.InhibitionObservations && !ff.EnableEventRecorder())
+	managedPath := filepath.Join(opts.DataDir, "oscar-inhibition.json")
+	if len(opts.InhibitionKey) > 0 {
+		if err := configCoordinator.EnableManagedInhibition(managedPath, amInstanceID()); err != nil {
+			return err
+		}
+	} else if n, err := config.StoredManagedInhibitionRules(managedPath); n > 0 || err != nil {
+		// Disabled: base rules only; the stored overlay is kept for re-enabling.
+		configLogger.Warn("OSCAR-managed inhibition is not enabled; ignoring stored OSCAR-managed inhibit rules", "rules", n, "path", managedPath, "err", err)
+	}
 	actionOwner, actions := configureNativeActions(opts, alerts.ReadActionSource, logger)
 	if actions != nil {
 		alerts.SetGCRetain(actions.keepResolved)
@@ -423,6 +449,8 @@ func (a *App) setup(dial api.ActionDialer) error {
 		ConnectSendMaxBytes:        opts.ConnectSendMaxBytes,
 		ConnectMaxRequestBodyBytes: opts.ConnectMaxRequestBodyBytes,
 		SilenceMutationKey:         opts.SilenceMutationKey,
+		InhibitionKey:              opts.InhibitionKey,
+		ManagedInhibition:          configCoordinator,
 		ActionOwner:                actionOwner,
 		ManagedOwnerScheme:         opts.ManagedOwnerScheme,
 		ManagedOwnerCA:             opts.ManagedOwnerCA, ManagedOwnerKeyFile: opts.ManagedOwnerKeyFile,
@@ -483,14 +511,6 @@ func (a *App) setup(dial api.ActionDialer) error {
 		tracingManager.Stop()
 		return nil
 	})
-
-	configLogger := logger.With("component", "configuration")
-	configCoordinator := config.NewCoordinator(
-		opts.ConfigFile,
-		reg,
-		configLogger,
-	)
-	a.coordinator = configCoordinator
 
 	// The reloader owns the config-scoped subgraph (templates, routes,
 	// receivers, pipeline, inhibitor, dispatcher). It rebuilds and swaps
@@ -582,4 +602,12 @@ func (a *App) setup(dial api.ActionDialer) error {
 	}
 
 	return nil
+}
+
+func amInstanceID() string {
+	name, err := os.Hostname()
+	if err != nil {
+		return "unknown"
+	}
+	return name
 }

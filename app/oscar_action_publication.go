@@ -614,7 +614,7 @@ func (a *nativeActions) finalPublication(g *actionGraph, members []*alert.Alert,
 			views = append(views, view.NotificationMember())
 		}
 		for _, v := range views {
-			if g.inhibitor.MayDependOnUnresolved(v.Labels, s.Fingerprint()) || g.inhibitor.HasInhibitor(v.Labels, s.Fingerprint()) {
+			if g.inhibitor.MayDependOnUnresolved(v.Labels, s.Fingerprint()) || g.inhibitor.HoldsView(fence.ctx, v, s.Fingerprint()) {
 				return false
 			}
 		}

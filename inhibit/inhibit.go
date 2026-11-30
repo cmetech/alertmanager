@@ -74,6 +74,9 @@ func NewInhibitor(ap provider.Alerts, rs []amcommoncfg.InhibitRule, logger *slog
 		}
 
 		r := NewInhibitRule(cr)
+		if recorder.Interested(eventrecorder.WithEventRecording(context.Background()), "inhibition_muted_alert") {
+			r.observation = eventrecorder.NewObservationRule(r.Name, r.SourceMatchers, r.TargetMatchers, r.Equal, cr.ManagedOrigin)
+		}
 		ih.rules = append(ih.rules, r)
 
 		if cr.Name != "" {
@@ -206,11 +209,26 @@ func (ih *Inhibitor) Mutes(ctx context.Context, lset labelset.LabelSet) bool {
 	if !ok {
 		fp = lset.Fingerprint()
 	}
-	return ih.MutesSource(ctx, lset, fp)
+	return ih.mutes(ctx, lset, fp, nil)
 }
 
 // MutesSource excludes the same provider member even when its routing labels changed.
 func (ih *Inhibitor) MutesSource(ctx context.Context, lset labelset.LabelSet, source model.Fingerprint) bool {
+	return ih.mutes(ctx, lset, source, nil)
+}
+
+// MutesAlert shares the native decision and records the full occurrence only on notification evaluation.
+func (ih *Inhibitor) MutesAlert(ctx context.Context, a *alert.Alert) bool {
+	return ih.MutesView(ctx, a, a.ProviderSource().Fingerprint())
+}
+
+// MutesView decides a native dispatch view of provider member source and
+// records a hold under the provider identity, as MutesAlert does.
+func (ih *Inhibitor) MutesView(ctx context.Context, view *alert.Alert, source model.Fingerprint) bool {
+	return ih.mutes(ctx, view.LabelSet(), source, view)
+}
+
+func (ih *Inhibitor) mutes(ctx context.Context, lset labelset.LabelSet, source model.Fingerprint, target *alert.Alert) bool {
 	fp := lset.Fingerprint()
 
 	_, span := tracer.Start(ctx, "inhibit.Inhibitor.Mutes",
@@ -241,7 +259,7 @@ func (ih *Inhibitor) MutesSource(ctx context.Context, lset labelset.LabelSet, so
 		)
 		// If we are here, the target side matches. If the source side matches, too, we
 		// need to exclude inhibiting alerts for which the same is true.
-		if inhibitedByFP, eq := r.findEqual(lset.LabelSet, r.SourceMatchers.Matches(lset.LabelSet), now, &source); eq {
+		if inhibitedByFP, sourceAlert, eq := r.findEqualSelected(lset.LabelSet, r.SourceMatchers.Matches(lset.LabelSet), now, &source); eq {
 			inhibitedBy = append(inhibitedBy, inhibitedByFP.String())
 			span.AddEvent("alert inhibited",
 				trace.WithAttributes(
@@ -249,13 +267,10 @@ func (ih *Inhibitor) MutesSource(ctx context.Context, lset labelset.LabelSet, so
 				),
 			)
 
-			ih.recorder.RecordEvent(ctx, func() eventrecorder.EventData {
-				return eventrecorder.NewInhibitionMutedAlertEvent(
-					[]eventrecorder.InhibitRule{eventrecorder.NewInhibitRule(r.Name, r.SourceMatchers, r.TargetMatchers, r.Equal)},
-					fp, lset.LabelSet,
-					[]model.Fingerprint{inhibitedByFP},
-				)
-			})
+			if target != nil {
+				// OSCAR binds the child by its provider fingerprint, not an effective view's.
+				ih.recorder.RecordInhibition(ctx, r.observation, sourceAlert, target, inhibitedByFP, source)
+			}
 			return true
 		}
 	}
@@ -284,7 +299,8 @@ type InhibitRule struct {
 	Equal map[model.LabelName]struct{}
 
 	// Cache of alerts matching source labels.
-	cache *cache
+	cache       *cache
+	observation eventrecorder.ObservationRule
 }
 
 // NewInhibitRule returns a new InhibitRule based on a configuration definition.
@@ -359,7 +375,13 @@ func (r *InhibitRule) hasEqual(lset model.LabelSet, excludeTwoSidedMatch bool, n
 }
 
 func (r *InhibitRule) findEqual(lset model.LabelSet, excludeTwoSidedMatch bool, now time.Time, source *model.Fingerprint) (model.Fingerprint, bool) {
-	return r.cache.find(lset, now, func(fp model.Fingerprint, a *alert.Alert) bool {
+	fp, _, ok := r.findEqualSelected(lset, excludeTwoSidedMatch, now, source)
+	return fp, ok
+}
+
+// findEqualSelected also returns the selected cached source alert for observations.
+func (r *InhibitRule) findEqualSelected(lset model.LabelSet, excludeTwoSidedMatch bool, now time.Time, source *model.Fingerprint) (model.Fingerprint, *alert.Alert, bool) {
+	return r.cache.findSelected(lset, now, func(fp model.Fingerprint, a *alert.Alert) bool {
 		return (source == nil || fp != *source) && (!excludeTwoSidedMatch || !r.TargetMatchers.Matches(a.Labels))
 	})
 }
