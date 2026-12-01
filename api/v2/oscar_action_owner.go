@@ -314,6 +314,7 @@ type nativeActionOwner struct {
 	waiters, admitter     chan struct{}
 	recipientKey          []byte
 	readSource            func(string, string, func(*alert.Alert))
+	adoptStart            func(context.Context, *alert.Alert, time.Time)
 	lockManaged           func(string) (func(), error)
 	verifyManaged         func(context.Context, *alert.Alert, string) error
 	callbackReady         func() bool
@@ -681,8 +682,12 @@ func (o *nativeActionOwner) nextUpdate(prev EpisodeProjection, e actionEvent) (e
 			u.NativeVariant = v
 			u.ActiveSince = v.StartsAt
 			u.LifecycleSeq = 0
-		} else {
+		} else if adoptedStart(prev, e.source, e.closed).IsZero() {
 			return u, unverified
+		} else if u.State == "resolved" {
+			return u, nil // A repeated ordinary closure of this episode.
+		} else {
+			severity = u.SourceSeverity // An ordinary re-send of the open episode keeps its variant.
 		}
 	} else if u.State == "resolved" {
 		if state == "resolved" {
@@ -1708,6 +1713,7 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 	store, ok := api.alerts.(interface {
 		SetActionObserver(func(string, *alert.Alert, bool))
 		ReadActionSource(string, string, func(*alert.Alert))
+		AdoptActionStart(context.Context, *alert.Alert, time.Time)
 		ManagedShutdown() <-chan struct{}
 	})
 	if !ok {
@@ -1717,7 +1723,7 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 		bridge.EnableManaged()
 		o.manual = bridge
 	}
-	o.readSource = store.ReadActionSource
+	o.readSource, o.adoptStart = store.ReadActionSource, store.AdoptActionStart
 	if api.managedOwner != nil {
 		o.verifyManaged = api.managedOwner.verifyActionMember
 		o.lockManaged = func(key string) (func(), error) { _, release, err := api.managedOwner.enter(key); return release, err }
