@@ -918,6 +918,11 @@ func (a *nativeActions) prepare(ctx context.Context, g *actionGraph, receiver, n
 					if len(receipts) > 0 {
 						_ = cohort.SettleCohort(ctx, receipts)
 					}
+					if held != nil {
+						// A held member blocks its admitted siblings; its tracked hold explains the failure.
+						a.blockedGroup(ctx, candidates, len(pending))
+						return notify.Unrecoverable(held, notify.DefaultReason)
+					}
 					return notify.Unrecoverable(actionHeld, notify.DefaultReason)
 				}
 			}

@@ -327,7 +327,7 @@ func TestOscarReconciliationHoldAC4StuckAlertLogsOnlyWarn(t *testing.T) {
 // TestOscarReconciliationHoldAC4InstalledHoldsAreTracked: a flush hold of an
 // installed alert (an inhibition dependency on an unclassified source, a lost
 // lease) is counted and warned about like any hold, and logged at debug level.
-// It ends two group intervals after the last flush that met it.
+// It ends three group intervals after the last flush that met it.
 func TestOscarReconciliationHoldAC4InstalledHoldsAreTracked(t *testing.T) {
 	var logs lockedBuffer
 	h := startHeldNative(t, func(s *alert.Alert) bool { return s.Labels["alertname"] == "Src" }, slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -348,7 +348,7 @@ func TestOscarReconciliationHoldAC4InstalledHoldsAreTracked(t *testing.T) {
 	h.actions.mu.Lock()
 	h.actions.residents[residentKey("", target)].heldUntil = time.Now().Add(-time.Second)
 	h.actions.mu.Unlock()
-	require.InDelta(t, 1, h.gauge(), 0, "the target's hold ended two group intervals after its last flush")
+	require.InDelta(t, 1, h.gauge(), 0, "the target's hold ended three group intervals after its last flush")
 
 	// A lost lease holds an installed alert the same way.
 	lease := heldSource("Lease")
@@ -371,4 +371,105 @@ func TestOscarReconciliationHoldAC4OtherFailuresStayLoud(t *testing.T) {
 		require.False(t, h.actions.trackHold(t.Context(), s, err), err.Error())
 	}
 	require.Zero(t, h.gauge())
+}
+
+// blockingJournal admits every tracked member of a cohort except the refused ones.
+type blockingJournal struct {
+	recoveryFixture
+	refuse func(*alert.Alert) bool
+}
+
+func (*blockingJournal) CohortReady() bool     { return true }
+func (*blockingJournal) CohortSupported() bool { return true }
+
+func (*blockingJournal) InspectCohort(_ context.Context, members []v2.OrdinaryCandidate) []string {
+	states := make([]string, len(members))
+	for i := range states {
+		states[i] = "due"
+	}
+	return states
+}
+
+func (j *blockingJournal) AdmitCohort(_ context.Context, members []v2.OrdinaryCandidate) []v2.OrdinaryAdmission {
+	rows := make([]v2.OrdinaryAdmission, len(members))
+	for i, m := range members {
+		if j.refuse(m.Member.ProviderSource()) {
+			rows[i].Err = errReconcile
+			continue
+		}
+		rows[i] = v2.OrdinaryAdmission{Entry: &fixturePermit{m.Member.ProviderSource()}, TargetKey: m.Projection.EpisodeRef.EpisodeID}
+	}
+	return rows
+}
+
+func (*blockingJournal) SettleCohort(context.Context, []v2.OrdinaryReceipt) error { return nil }
+
+// TestOscarReconciliationHoldAC4HeldMemberBlockingGroup: on a prepared
+// integration, one held member holds back its firing sibling. The flush still
+// fails at debug level, and the held alert's WARN names the blocked group.
+func TestOscarReconciliationHoldAC4HeldMemberBlockingGroup(t *testing.T) {
+	var logs lockedBuffer
+	r := newTestReloader(t)
+	t.Cleanup(func() { _ = r.stop() })
+	now := time.Now()
+	source := func(name string) *alert.Alert {
+		return alert.New(model.Alert{Labels: model.LabelSet{"alertname": model.LabelValue(name), "severity": "major"}, StartsAt: now.Add(-time.Minute), EndsAt: now.Add(time.Hour)}, now, false)
+	}
+	blocked, sibling := source("Blocked"), source("Sibling")
+	projections := map[*alert.Alert]v2.EpisodeProjection{}
+	for n, s := range []*alert.Alert{blocked, sibling} {
+		p := restoredFixture(t, s)
+		p.Floor = ""
+		p.ID = fmt.Sprintf("22222222-2222-4222-8222-%012d", n+1)
+		p.EpisodeRef.EpisodeID = p.ID
+		projections[s] = p
+	}
+	j := &blockingJournal{refuse: func(s *alert.Alert) bool { return s == blocked }}
+	j.projections = projections
+	j.classify = func(_ context.Context, _ uint64, s *alert.Alert) (*v2.EpisodeProjection, error) {
+		p := projections[s]
+		return &p, nil
+	}
+	a := newNativeActions(nil, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+	reg := prometheus.NewRegistry()
+	registerLedgerMetrics(reg, a)
+	r.actions = a
+	require.NoError(t, a.Bind(j))
+	cfg, err := config.Load("route:\n  receiver: team\n  group_wait: 1h\nreceivers:\n- name: team\n  webhook_configs:\n  - url: 'http://127.0.0.1:1/{{ .CommonLabels.severity }}'\n")
+	require.NoError(t, err)
+	require.NoError(t, r.reload(cfg))
+	j.epoch.Store(1)
+	require.Eventually(t, func() bool { return a.Version() == 1 }, 10*time.Second, time.Millisecond)
+	a.ObserveSource("", blocked, false, true)
+	a.ObserveSource("", sibling, false, true)
+	require.Eventually(t, func() bool { return a.ReadView(blocked) != nil && a.ReadView(sibling) != nil }, 5*time.Second, time.Millisecond)
+	g := a.snapshot()
+	require.NotNil(t, g.targets["team"][0].prepared, "a templated webhook is a prepared integration")
+	h := &heldNative{t: t, reg: reg, actions: a}
+	clock := time.Now()
+	g.ledger.now = func() time.Time { return clock } // Each flush is past the refused member's ledger backoff.
+	flush := func() {
+		clock = clock.Add(time.Hour)
+		members := []*alert.Alert{blocked.NotificationCopy(time.Now()), sibling.NotificationCopy(time.Now())}
+		ctx := notify.WithGroupInterval(g.dispatcher.SelectedContext(t.Context(), g.routes, members[0]), time.Minute)
+		batch, err := a.prepare(ctx, g, "team", "webhook", 0, members, func([]*alert.Alert) bool { return true })
+		require.NoError(t, err)
+		require.Len(t, batch.Members, 2)
+		v := batch.Invoke(ctx, &notify.Integration{}, batch.Members)
+		require.ErrorIs(t, v.Err(), actionHeld)
+		require.Equal(t, slog.LevelDebug, notify.FailureLevel(t.Context(), v.Err()), "no per-flush error line")
+	}
+	for range 10 {
+		flush()
+	}
+	require.True(t, h.isHeld(blocked)())
+	require.False(t, h.isHeld(sibling)(), "the sibling is not itself held")
+	h.backdate(blocked, 6*time.Minute)
+	for range 20 {
+		flush()
+	}
+	require.Equal(t, 1, warnings(&logs, blocked), "one warning per 10 minutes")
+	require.Equal(t, 1, logs.count(`"group_blocked":true`))
+	require.Equal(t, 1, logs.count(`"blocked_alerts":1`))
+	require.Zero(t, logs.count(`"level":"ERROR"`))
 }
