@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -332,6 +333,9 @@ type nativeActionOwner struct {
 		epoch                 uint64
 		activeAfter, keyAfter string
 		activeDone, keysDone  bool
+		started               time.Time
+		pages, keys           int
+		reported              bool
 	} // Owned by the single recovery loop.
 	membership       [1 << 16]uint64  // Conservative per-owner recovery index; collisions require an indexed source lookup.
 	untracked        map[string]uint8 // Entered direct contacts fence enrollment until conclusive settlement.
@@ -341,6 +345,7 @@ type nativeActionOwner struct {
 	maxEpisodes      int // Resident slots, detached direct entries and in-flight manual sources.
 	maxHandoffs      int // Enrollment back-pressure threshold; hand-offs always queue.
 	metrics          *actionMetrics
+	logger           *slog.Logger
 }
 
 func newNativeActionOwner(authority string, rpc actionRPC, d ActionDispatch) *nativeActionOwner {
@@ -348,7 +353,7 @@ func newNativeActionOwner(authority string, rpc actionRPC, d ActionDispatch) *na
 		parked: make(map[string]parkedEpisode), handoffs: make(map[string]*observationHandoff), waiters: make(chan struct{}, 32), admitter: make(chan struct{}, 1),
 		authority: authority, owner: uuid.NewString(), rpc: rpc, dispatch: d,
 		untracked: make(map[string]uint8), byKey: map[string]*episodeSlot{}, byID: map[string]*episodeSlot{}, slots: make(chan struct{}, 32), policySlots: make(chan struct{}, 4),
-		maxEpisodes: defaultActionEpisodes, maxHandoffs: defaultActionHandoffs,
+		maxEpisodes: defaultActionEpisodes, maxHandoffs: defaultActionHandoffs, logger: slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -1684,6 +1689,7 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 	o := newNativeActionOwner(c.AuthorityID, rpc, c.Dispatch)
 	o.maxEpisodes, o.maxHandoffs = episodes, handoffs
 	o.metrics = metrics
+	o.logger = cmp.Or(api.logger, o.logger)
 	promauto.With(api.registry).NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "alertmanager_oscar_native_resident_slots",
 		Help: "Resident mutable native episode slots.",

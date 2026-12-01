@@ -279,10 +279,12 @@ same recipient remains held for reconciliation. A later flush evaluates a
 distinct rendered recipient under its own deterministic identity.
 
 At takeover the native owner pages firing projections and distinct retained
-source keys. Each recovery turn pins its lease epoch. The first turn of a new epoch marks resident projections uncertain before recording any page cursor. A firing slot omitted after another owner closed it must refresh its exact journal row. Page cursors resume after transient failures within their epoch. Each turn
-reads at most 100 firing projections and 64 distinct source keys, irrespective
-of each key's historical interval count. Ordinary entry requires complete
-recovery. A conservative membership hit selects the new indexed exact-interval
+source keys. Each recovery turn pins its lease epoch. The first turn of a new epoch marks resident projections uncertain before recording any page cursor. A firing slot omitted after another owner closed it must refresh its exact journal row. Page cursors resume after transient failures within their epoch. A turn
+reads pages of 100 firing projections and 100 distinct source keys back to back
+until both scans finish, irrespective of each key's historical interval count,
+and re-checks its epoch after every page; there is no idle wait between pages.
+Start and completion (pages, keys, duration) are logged at INFO. Ordinary entry
+requires complete recovery. A conservative membership hit selects the new indexed exact-interval
 lookup. The matching A2 schema upgrade and private lease marker
 `terminal_observations: 2` are required.
 
