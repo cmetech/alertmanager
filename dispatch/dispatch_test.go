@@ -14,13 +14,16 @@
 package dispatch
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"reflect"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -116,6 +119,9 @@ func TestAggrGroup(t *testing.T) {
 		}
 		if ri, ok := notify.RepeatInterval(ctx); !ok || ri != opts.RepeatInterval {
 			t.Errorf("wrong repeat interval: %q", ri)
+		}
+		if gi, ok := notify.GroupInterval(ctx); !ok || gi != opts.GroupInterval {
+			t.Errorf("wrong group interval: %q", gi)
 		}
 
 		batchCh <- batch{alerts: alerts, now: now}
@@ -1739,3 +1745,53 @@ func TestDispatcherHoldsProjectionUntilSuccessfulFlush(t *testing.T) {
 	ag.flush(func(...*alert.Alert) bool { return true })
 	require.False(t, d.HoldsProjection(resolved), "a successful flush releases it")
 }
+
+// OSC-403 AC-4: a flush that fails only on quiet native holds logs "Notify for
+// alerts failed" at debug level; any other failure stays at error.
+func TestDispatcherLogsQuietFailureAtDebug(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		level string
+	}{
+		{notify.Quiet(errors.New("ACTION_RECONCILIATION_REQUIRED")), `"level":"DEBUG"`},
+		{errors.Join(notify.Quiet(errors.New("ACTION_RECONCILIATION_REQUIRED")), errors.New("NATIVE_UNAVAILABLE")), `"level":"ERROR"`},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			conf, err := config.Load("route:\n  receiver: r\n  group_wait: 10ms\n  group_interval: 1h\nreceivers:\n- name: r\n")
+			require.NoError(t, err)
+			var mu sync.Mutex
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(writerFunc(func(p []byte) (int, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return logs.Write(p)
+			}), &slog.HandlerOptions{Level: slog.LevelDebug}))
+			reg := prometheus.NewRegistry()
+			alerts, err := mem.NewAlerts(context.Background(), time.Hour, 0, nil, promslog.NewNopLogger(), eventrecorder.NopRecorder(), reg, nil)
+			require.NoError(t, err)
+			defer alerts.Close()
+			stage := notify.StageFunc(func(ctx context.Context, _ *slog.Logger, _ ...*alert.Alert) (context.Context, []*alert.Alert, error) {
+				return ctx, nil, tc.err
+			})
+			d := NewDispatcher(alerts, NewRoute(conf.Route, nil), stage, nil, func(d time.Duration) time.Duration { return d }, testMaintenanceInterval, nil, logger, eventrecorder.NopRecorder(), NewDispatcherMetrics(false, reg, nil), nil)
+			go d.Run(time.Now())
+			defer d.Stop()
+			require.NoError(t, alerts.Put(context.Background(), newAlert(model.LabelSet{"alertname": "Held"})))
+			time.Sleep(50 * time.Millisecond)
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			var line string
+			for l := range strings.SplitSeq(logs.String(), "\n") {
+				if strings.Contains(l, `"msg":"Notify for alerts failed"`) {
+					line = l
+				}
+			}
+			require.Contains(t, line, tc.level)
+		})
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

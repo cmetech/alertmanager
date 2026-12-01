@@ -222,8 +222,9 @@ func (l actionLease) currentEpoch(epoch uint64) bool {
 	return epoch != 0 && l.Epoch == epoch && l.ExpiresAt.After(time.Now())
 }
 
-// recoverEpisodes advances a single recovery loop's frozen epoch. A failed page retains
-// earlier progress only if the same lease still owns it.
+// recoverEpisodes advances a single recovery loop's frozen epoch, reading pages back to
+// back until both scans finish. Progress is saved before each page while the same lease
+// still owns it, so a failed or fenced page loses only itself.
 func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (err error) {
 	o.mu.Lock()
 	if !o.lease.currentEpoch(epoch) {
@@ -232,13 +233,18 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 	}
 	c := o.bootCursor
 	var invalidate []*episodeSlot
-	if c.epoch != epoch {
+	started := c.epoch != epoch
+	if started {
 		c.epoch, c.activeAfter, c.keyAfter, c.activeDone, c.keysDone = epoch, "", "", false, false
+		c.started, c.pages, c.keys, c.reported = time.Now(), 0, 0, false
 		for _, s := range o.byKey {
 			invalidate = append(invalidate, s)
 		}
 	}
 	o.mu.Unlock()
+	if started {
+		o.logger.Info("native action recovery started", "epoch", epoch)
+	}
 	// An intervening owner may have resolved a resident omitted from this epoch's firing scan.
 	// Finish invalidation before publishing even the first cursor for this epoch.
 	for _, s := range invalidate {
@@ -249,16 +255,22 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 		}
 		s.turn.Unlock()
 	}
-	defer func() {
+	save := func() bool {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		if !o.lease.currentEpoch(epoch) {
-			err = unavailable
-			return
+			return false
 		}
 		o.bootCursor = c
+		return true
+	}
+	defer func() {
+		if !save() {
+			err = unavailable
+		}
 	}()
 	readPage := func(args map[string]any, out any) error {
+		save() // Every earlier page is applied.
 		if err := o.read(ctx, "recover", args, out); err != nil {
 			return err
 		}
@@ -269,7 +281,7 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 		}
 		return nil
 	}
-	if !c.activeDone {
+	for !c.activeDone {
 		const limit = 100
 		args := map[string]any{"projection": "episodes", "limit": limit}
 		if c.activeAfter != "" {
@@ -282,6 +294,7 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 		if rows == nil || len(rows) > limit {
 			return unavailable
 		}
+		c.pages++
 		for _, p := range rows {
 			if p.State != "firing" || !managedUUID.MatchString(p.ID) || p.ID <= c.activeAfter {
 				return reconcile
@@ -310,8 +323,8 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 		}
 		c.activeDone = len(rows) < limit
 	}
-	if !c.keysDone {
-		const limit = 64
+	for !c.keysDone {
+		const limit = 100 // OSCAR's recover_membership cap.
 		args := map[string]any{"projection": "membership", "limit": limit}
 		if c.keyAfter != "" {
 			args["after_key"] = c.keyAfter
@@ -323,6 +336,7 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 		if keys == nil || len(keys) > limit {
 			return unavailable
 		}
+		c.pages++
 		for _, key := range keys {
 			if key <= c.keyAfter {
 				return reconcile
@@ -347,6 +361,7 @@ func (o *nativeActionOwner) recoverEpisodes(ctx context.Context, epoch uint64) (
 			o.terminalMembership[bucket] |= bit
 			o.mu.Unlock()
 			c.keyAfter = key
+			c.keys++
 		}
 		c.keysDone = len(keys) < limit
 	}
@@ -569,12 +584,18 @@ func (o *nativeActionOwner) recoverAuthority(ctx context.Context, epoch uint64) 
 		return err
 	}
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if !o.lease.currentEpoch(epoch) {
+		o.mu.Unlock()
 		return unavailable
 	}
 	o.recovered = true
 	o.publishLeaseLocked()
+	c := o.bootCursor
+	o.bootCursor.reported = true
+	o.mu.Unlock()
+	if !c.reported { // Once per epoch, when recovery is published.
+		o.logger.Info("native action recovery complete", "epoch", epoch, "pages", c.pages, "keys", c.keys, "duration", time.Since(c.started))
+	}
 	return nil
 }
 

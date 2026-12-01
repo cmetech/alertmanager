@@ -1,3 +1,66 @@
+## Unreleased — Show alerts held for reconciliation and log routine holds at debug level (OSC-403)
+
+- Added: `alertmanager_oscar_native_reconciliation_held` (alerts currently held for reconciliation)
+  and `alertmanager_oscar_native_reconciliation_holds_total{reason}` (each hold decision: a failed
+  classification or a held flush, by the bounded reason code also used by `held_total`).
+- Added: an alert held for more than 5 minutes logs one WARN per 10 minutes, `Native alert held for
+  reconciliation`, with `fingerprint`, `reason` and `age`. A hold starts at the first failed
+  classification, or at the first group flush held with `ACTION_RECONCILIATION_REQUIRED` for that
+  alert: its re-send is not yet classified, it depends on an inhibiting alert that is not yet
+  classified, the lease or configuration graph is not current, its group copy is stale, or OSCAR
+  refused its admission. An unclassified alert stays held until it is classified; any other hold
+  ends three `group_interval`s after the last flush that met it. When the held alert also held back
+  the delivery of its group's other alerts (prepared integrations such as Slack, email or a
+  templated webhook), the WARN adds `group_blocked=true`, `group` and `blocked_alerts`.
+- Changed: a held alert is retried 1 s after the first failure, then after 2, 4, 8 and 16 s and at
+  most every 30 s, instead of every second forever. A re-send, an OSCAR publication or a new lease
+  epoch still reclassifies or installs it at once. A backed-off alert no longer delays other alerts
+  waiting for classification, and a queue-overflow rescan keeps each alert's backoff.
+- Changed: a group flush that fails only on such holds logs `Notify failed` and `Notify for alerts
+  failed` at DEBUG instead of ERROR, however long the hold lasts, so a stuck alert logs one WARN per
+  10 minutes instead of an ERROR every flush. A flush where any other failure (retry backoff, a
+  timeout, OSCAR unavailable, a failed settlement, resolved alerts cut by the content limit) joins
+  the hold still logs at ERROR.
+- No wire, configuration or journal change. Rollback: the previous native image.
+
+## Unreleased — Ordinary re-sends after a native restart keep their open episode (OSC-401)
+
+- Fixed: after a native restart, an ordinary (unsigned, unmanaged) alert re-sent with a new
+  `startsAt` for an episode still firing in the OSCAR journal was held, retried every second and
+  hidden for up to an hour, and its clear was held too, so History stayed firing. Trap, webhook and
+  SMTP receivers stamp each report with its own time, so every restart hit this. Native now adopts
+  the journal episode's start for such a re-send (a firing report at or after it; a resolve at or
+  after its millisecond truncation, including start=end clears) and delivers it as that episode.
+  Reports, clears and re-fires queued during boot recovery apply in order to that episode, and a
+  clear that carries the millisecond start read back from the API or History resolves it. A
+  repeated clear with a later start after the episode resolved replays that closure instead of
+  being held.
+- Unchanged: an earlier start (including a firing re-send at the millisecond-truncated start), a
+  closed episode, signed conversion, managed-receiver and manual sources keep exact identity.
+- Accepted trade-off: a problem that cleared and re-fired while native was down, with the clear
+  lost, continues as one episode (one History record, no new ticket; the original stays open), as
+  upstream merging does while an alert is resident. This is not bounded in wall-clock time: OSCAR's
+  absent-episode expiry counts only while native holds a live lease and restarts its clock when
+  OSCAR restarts, so after an outage of any length a re-fire within the first hour of native uptime
+  merges into the episode opened before the outage.
+- Cost: once per affected fingerprint after a restart, adoption adds one provider store and a
+  hand-off drain (about 5 to 7 journal calls, including one firing lifecycle write), instead of one
+  `recover` call per second for up to an hour. The common path is unchanged.
+
+## Unreleased — Native boot recovery reads its pages back to back (OSC-398)
+
+- Fixed: after a native restart, or a lease-epoch change such as an OSCAR middleware restart,
+  native hid and held every alert for 12–18 minutes. Boot recovery read one page of 64 retained
+  source keys per one-second tick; with about 54,000 keys that is about 870 s of waiting for about
+  30 s of journal work. Recovery now reads the pages back to back in one turn, 100 keys per page
+  (OSCAR's existing cap), so a restart recovers in about the lease wait plus the journal reads.
+- Unchanged: the epoch check on every page and every key, cursor fencing and resume after a failed
+  page, refusal of oversized, unordered or malformed pages, and complete recovery before entry.
+  Lease renewal keeps its own goroutine and connections.
+- Observability: one INFO line `native action recovery started` (epoch) and one
+  `native action recovery complete` (epoch, pages, keys, duration) per recovery scan.
+- No wire, configuration or journal change. Rollback: the previous native image.
+
 ## Unreleased — Back off the native operation recovery scan (OSC-174)
 
 - Changed: the native owner's operation recovery scan no longer walks every unfinished operation

@@ -265,6 +265,6 @@ func TestActionCallOutcomes(t *testing.T) {
 	var wait dto.Metric
 	require.NoError(t, m.poolWait.WithLabelValues("delivery").(prometheus.Histogram).Write(&wait))
 	require.Positive(t, wait.GetHistogram().GetSampleCount())
-	require.Equal(t, "CANCELED", heldReason(context.Canceled))
-	require.Equal(t, "ACTION_REQUEST_CONFLICT", heldReason(fmt.Errorf("wrapped: %w", conflict)))
+	require.Equal(t, "CANCELED", HeldReason(context.Canceled))
+	require.Equal(t, "ACTION_REQUEST_CONFLICT", HeldReason(fmt.Errorf("wrapped: %w", conflict)))
 }

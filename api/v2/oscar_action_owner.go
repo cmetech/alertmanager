@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -313,6 +314,7 @@ type nativeActionOwner struct {
 	waiters, admitter     chan struct{}
 	recipientKey          []byte
 	readSource            func(string, string, func(*alert.Alert))
+	adoptStart            func(context.Context, *alert.Alert, time.Time)
 	lockManaged           func(string) (func(), error)
 	verifyManaged         func(context.Context, *alert.Alert, string) error
 	callbackReady         func() bool
@@ -331,6 +333,9 @@ type nativeActionOwner struct {
 		epoch                 uint64
 		activeAfter, keyAfter string
 		activeDone, keysDone  bool
+		started               time.Time
+		pages, keys           int
+		reported              bool
 	} // Owned by the single recovery loop.
 	membership       [1 << 16]uint64  // Conservative per-owner recovery index; collisions require an indexed source lookup.
 	untracked        map[string]uint8 // Entered direct contacts fence enrollment until conclusive settlement.
@@ -340,6 +345,7 @@ type nativeActionOwner struct {
 	maxEpisodes      int // Resident slots, detached direct entries and in-flight manual sources.
 	maxHandoffs      int // Enrollment back-pressure threshold; hand-offs always queue.
 	metrics          *actionMetrics
+	logger           *slog.Logger
 }
 
 func newNativeActionOwner(authority string, rpc actionRPC, d ActionDispatch) *nativeActionOwner {
@@ -347,7 +353,7 @@ func newNativeActionOwner(authority string, rpc actionRPC, d ActionDispatch) *na
 		parked: make(map[string]parkedEpisode), handoffs: make(map[string]*observationHandoff), waiters: make(chan struct{}, 32), admitter: make(chan struct{}, 1),
 		authority: authority, owner: uuid.NewString(), rpc: rpc, dispatch: d,
 		untracked: make(map[string]uint8), byKey: map[string]*episodeSlot{}, byID: map[string]*episodeSlot{}, slots: make(chan struct{}, 32), policySlots: make(chan struct{}, 4),
-		maxEpisodes: defaultActionEpisodes, maxHandoffs: defaultActionHandoffs,
+		maxEpisodes: defaultActionEpisodes, maxHandoffs: defaultActionHandoffs, logger: slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -676,8 +682,12 @@ func (o *nativeActionOwner) nextUpdate(prev EpisodeProjection, e actionEvent) (e
 			u.NativeVariant = v
 			u.ActiveSince = v.StartsAt
 			u.LifecycleSeq = 0
-		} else {
+		} else if adoptedStart(prev, e.source, e.closed).IsZero() {
 			return u, unverified
+		} else if u.State == "resolved" {
+			return u, nil // A repeated ordinary closure of this episode.
+		} else {
+			severity = u.SourceSeverity // An ordinary re-send of the open episode keeps its variant.
 		}
 	} else if u.State == "resolved" {
 		if state == "resolved" {
@@ -1679,6 +1689,7 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 	o := newNativeActionOwner(c.AuthorityID, rpc, c.Dispatch)
 	o.maxEpisodes, o.maxHandoffs = episodes, handoffs
 	o.metrics = metrics
+	o.logger = cmp.Or(api.logger, o.logger)
 	promauto.With(api.registry).NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "alertmanager_oscar_native_resident_slots",
 		Help: "Resident mutable native episode slots.",
@@ -1702,6 +1713,7 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 	store, ok := api.alerts.(interface {
 		SetActionObserver(func(string, *alert.Alert, bool))
 		ReadActionSource(string, string, func(*alert.Alert))
+		AdoptActionStart(context.Context, *alert.Alert, time.Time)
 		ManagedShutdown() <-chan struct{}
 	})
 	if !ok {
@@ -1711,7 +1723,7 @@ func (api *API) InstallActionOwner(c ActionOwnerConfig, dial ...ActionDialer) er
 		bridge.EnableManaged()
 		o.manual = bridge
 	}
-	o.readSource = store.ReadActionSource
+	o.readSource, o.adoptStart = store.ReadActionSource, store.AdoptActionStart
 	if api.managedOwner != nil {
 		o.verifyManaged = api.managedOwner.verifyActionMember
 		o.lockManaged = func(key string) (func(), error) { _, release, err := api.managedOwner.enter(key); return release, err }

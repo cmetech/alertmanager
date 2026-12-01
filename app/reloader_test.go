@@ -50,7 +50,7 @@ import (
 // newTestReloader builds a reloader backed by real (but local, cluster-
 // disabled) collaborators, mirroring how setup wires it. It is the
 // minimum needed to exercise reload/stop in isolation from HTTP.
-func newTestReloader(t *testing.T) *reloader {
+func newTestReloader(t testing.TB) *reloader {
 	t.Helper()
 
 	logger := promslog.NewNopLogger()
