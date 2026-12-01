@@ -27,6 +27,8 @@ type actionResident struct {
 	retry                               time.Time
 	heldSince, warned, heldUntil        time.Time     // reconciliation hold: start, last WARN, end (zero: until classified)
 	backoff                             time.Duration // delay before the next retry after a failed classification
+	blockedGroup                        string        // the notification group this hold last held back
+	blockedAlerts                       int           // the admitted alerts it held back there
 	place                               *list.Element
 }
 
@@ -554,14 +556,18 @@ func (a *nativeActions) retryLocked(g *actionGraph, r *actionResident, err error
 // WARN per 10 minutes once it has lasted more than 5 minutes.
 func (a *nativeActions) holdLocked(r *actionResident, now time.Time, reason string, until time.Time) {
 	if r.heldSince.IsZero() || !r.heldUntil.IsZero() && now.After(r.heldUntil) {
-		r.heldSince, r.warned = now, time.Time{}
+		r.heldSince, r.warned, r.blockedGroup, r.blockedAlerts = now, time.Time{}, "", 0
 		a.held[r] = struct{}{}
 	}
 	r.heldUntil = until
 	a.ledgerMetrics.heldForReconciliation(reason)
 	if age := now.Sub(r.heldSince); age > 5*time.Minute && now.Sub(r.warned) >= 10*time.Minute {
 		r.warned = now
-		a.logger.Warn("Native alert held for reconciliation", "fingerprint", r.source.Fingerprint().String(), "reason", reason, "age", age.Truncate(time.Second).String())
+		args := []any{"fingerprint", r.source.Fingerprint().String(), "reason", reason, "age", age.Truncate(time.Second).String()}
+		if r.blockedGroup != "" {
+			args = append(args, "group_blocked", true, "group", r.blockedGroup, "blocked_alerts", r.blockedAlerts)
+		}
+		a.logger.Warn("Native alert held for reconciliation", args...)
 	}
 }
 
@@ -569,11 +575,12 @@ func (a *nativeActions) holdLocked(r *actionResident, now time.Time, reason stri
 func (a *nativeActions) releaseLocked(r *actionResident) {
 	if !r.heldSince.IsZero() {
 		r.heldSince, r.warned, r.heldUntil, r.backoff, r.retry = time.Time{}, time.Time{}, time.Time{}, 0, time.Time{}
+		r.blockedGroup, r.blockedAlerts = "", 0
 		delete(a.held, r)
 	}
 }
 
-// heldCount ends the holds whose last flush is more than two group intervals
+// heldCount ends the holds whose last flush is more than three group intervals
 // ago and returns the alerts still held. It costs O(held alerts).
 func (a *nativeActions) heldCount() int {
 	a.mu.Lock()
@@ -592,7 +599,8 @@ func (a *nativeActions) heldCount() int {
 // flush failure can be logged at debug level. An unclassified resident stays held
 // until it is classified. Any other reconciliation hold (an inhibition dependency,
 // a lease or graph that is not current, a stale group copy, a journal refusal)
-// lasts while flushes keep meeting it, until two group intervals after the last.
+// lasts while flushes keep meeting it, until three group intervals after the last
+// (a slow flush must not restart it).
 // Other errors (backoff, timeouts, unavailability) are not covered.
 func (a *nativeActions) trackHold(ctx context.Context, source *alert.Alert, err error) bool {
 	reason := v2.HeldReason(err)
@@ -609,10 +617,25 @@ func (a *nativeActions) trackHold(ctx context.Context, source *alert.Alert, err 
 	now := time.Now()
 	var until time.Time
 	if !r.unknown {
-		until = now.Add(2 * interval)
+		until = now.Add(3 * interval)
 	}
 	a.holdLocked(r, now, reason, until)
 	return true
+}
+
+// blockedGroup records, for each held member, that its hold held back the
+// delivery of its notification group and how many admitted alerts it held back.
+// The member's next WARN reports it.
+func (a *nativeActions) blockedGroup(ctx context.Context, members []*alert.Alert, admitted int) {
+	group, _ := notify.GroupKey(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, m := range members {
+		s := m.ProviderSource()
+		if r := a.residents[residentKey(s.ActionOwner(), s)]; r != nil && !r.heldSince.IsZero() {
+			r.blockedGroup, r.blockedAlerts = group, admitted
+		}
+	}
 }
 
 // A journal turn pins the graph and epoch before any blocking work. The
