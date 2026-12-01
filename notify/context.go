@@ -46,6 +46,7 @@ const (
 	keyGroupMatchers
 	keyRouteLabels
 	keyMutedAlertDetails
+	keyGroupInterval
 )
 
 // WithReceiverName populates a context with a receiver name.
@@ -86,6 +87,18 @@ func WithNow(ctx context.Context, t time.Time) context.Context {
 // WithRepeatInterval populates a context with a repeat interval.
 func WithRepeatInterval(ctx context.Context, t time.Duration) context.Context {
 	return context.WithValue(ctx, keyRepeatInterval, t)
+}
+
+// WithGroupInterval populates a context with the aggregation group's interval.
+func WithGroupInterval(ctx context.Context, t time.Duration) context.Context {
+	return context.WithValue(ctx, keyGroupInterval, t)
+}
+
+// GroupInterval extracts the aggregation group's interval from the context. Iff
+// none exists, the second argument is false.
+func GroupInterval(ctx context.Context) (time.Duration, bool) {
+	v, ok := ctx.Value(keyGroupInterval).(time.Duration)
+	return v, ok
 }
 
 // WithMuteTimeIntervals populates a context with a slice of mute time names.

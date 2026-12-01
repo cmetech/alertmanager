@@ -709,15 +709,9 @@ func (d *Dispatcher) runAG(ag *aggrGroup) {
 	go ag.run(func(ctx context.Context, alerts ...*alert.Alert) bool {
 		_, _, err := d.stage.Exec(ctx, d.logger, alerts...)
 		if err != nil {
-			logger := d.logger.With("aggrGroup", ag.GroupKey(), "num_alerts", len(alerts), "receiver", ag.opts.Receiver, "err", err)
-			if errors.Is(ctx.Err(), context.Canceled) {
-				// It is expected for the context to be canceled on
-				// configuration reload or shutdown. In this case, the
-				// message should only be logged at the debug level.
-				logger.Debug("Notify for alerts failed")
-			} else {
-				logger.Error("Notify for alerts failed")
-			}
+			// A canceled context (configuration reload or shutdown) or a brief
+			// native hold is logged at the debug level.
+			d.logger.Log(ctx, notify.FailureLevel(ctx, err), "Notify for alerts failed", "aggrGroup", ag.GroupKey(), "num_alerts", len(alerts), "receiver", ag.opts.Receiver, "err", err)
 		}
 		return err == nil
 	})
@@ -951,6 +945,7 @@ func (ag *aggrGroup) run(nf notifyFunc) {
 			ctx = notify.WithRouteLabels(ctx, ag.opts.Labels)
 			ctx = notify.WithReceiverName(ctx, ag.opts.Receiver)
 			ctx = notify.WithRepeatInterval(ctx, ag.opts.RepeatInterval)
+			ctx = notify.WithGroupInterval(ctx, ag.opts.GroupInterval)
 			ctx = notify.WithMuteTimeIntervals(ctx, ag.opts.MuteTimeIntervals)
 			ctx = notify.WithActiveTimeIntervals(ctx, ag.opts.ActiveTimeIntervals)
 			ctx = notify.WithFlushID(ctx, ag.flushIdx)
@@ -1032,7 +1027,7 @@ func (ag *aggrGroup) insert(ctx context.Context, alrt *alert.Alert) bool {
 		span.RecordError(err)
 		ag.logger.Error(message, "err", err)
 	} else if applied {
-		ag.recorder.RecordEvent(ctx, func() eventrecorder.EventData {
+		ag.recorder.RecordTypedEvent(ctx, "alert_grouped", func() eventrecorder.EventData {
 			return notify.NewAlertGroupedEvent(ag.alertGroupInfo(), alrt)
 		})
 		// The alert set changed; the alert is already visible via ag.alerts.
@@ -1105,7 +1100,7 @@ func (ag *aggrGroup) recordResolvedEvents(resolved alert.AlertSlice) {
 		return
 	}
 	for _, a := range resolved {
-		ag.recorder.RecordEvent(ag.ctx, func() eventrecorder.EventData {
+		ag.recorder.RecordTypedEvent(ag.ctx, "alert_resolved", func() eventrecorder.EventData {
 			return notify.NewAlertResolvedEvent(ag.alertGroupInfo(), a)
 		})
 	}

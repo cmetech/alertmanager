@@ -91,11 +91,12 @@ type nativeActions struct {
 	ledgerMetrics        *ledgerMetrics
 	key                  []byte
 	logger               *slog.Logger
-	countHeld            func(error, bool) // journal metrics; nil when unbound
+	countHeld            func(error, bool)            // journal metrics; nil when unbound
+	held                 map[*actionResident]struct{} // residents held for reconciliation
 }
 
 func newNativeActions(read func(string, string, func(*alert.Alert)), key []byte, logger *slog.Logger) *nativeActions {
-	return &nativeActions{residents: make(map[string]*actionResident), version: nativeDispatchVersion, read: read, key: key, logger: logger, sources: make(map[model.Fingerprint]publishedMember), episodes: make(map[string]publishedMember), pending: make(map[string]bool)}
+	return &nativeActions{residents: make(map[string]*actionResident), version: nativeDispatchVersion, read: read, key: key, logger: logger, sources: make(map[model.Fingerprint]publishedMember), episodes: make(map[string]publishedMember), pending: make(map[string]bool), held: make(map[*actionResident]struct{})}
 }
 
 func (a *nativeActions) Bind(j v2.ActionJournal) error {
@@ -435,7 +436,7 @@ func (g *actionGraph) matchContacts(ctx context.Context, source, member *alert.A
 		if !available {
 			return nil, nil
 		}
-		if g.inhibitor.MutesSource(ctx, m.LabelSet(), source.Fingerprint()) || g.silencer.Mutes(ctx, m.LabelSet()) {
+		if g.inhibitor.MutesView(ctx, m, source.Fingerprint()) || g.silencer.Mutes(ctx, m.LabelSet()) {
 			return nil, nil
 		}
 	}
@@ -486,7 +487,7 @@ func (g *actionGraph) matchContacts(ctx context.Context, source, member *alert.A
 		return nil, actionHeld
 	}
 	for _, m := range labels {
-		if g.inhibitor.HasInhibitor(m.Labels, source.Fingerprint()) {
+		if g.inhibitor.HoldsView(ctx, m, source.Fingerprint()) {
 			return nil, nil
 		}
 	}
@@ -607,6 +608,9 @@ func (a *nativeActions) prepare(ctx context.Context, g *actionGraph, receiver, n
 	var held, backoff error
 	var heldResolved bool
 	hold := func(m *alert.Alert, err error) {
+		if a.trackHold(ctx, m.ProviderSource(), err) {
+			err = notify.Quiet(err) // The held gauge and WARN cover it; logged at debug level unless another failure joins it.
+		}
 		held = errors.Join(held, err)
 		heldResolved = heldResolved || m.Resolved()
 		if a.countHeld != nil {
@@ -913,6 +917,11 @@ func (a *nativeActions) prepare(ctx context.Context, g *actionGraph, receiver, n
 					}
 					if len(receipts) > 0 {
 						_ = cohort.SettleCohort(ctx, receipts)
+					}
+					if held != nil {
+						// A held member blocks its admitted siblings; its tracked hold explains the failure.
+						a.blockedGroup(ctx, candidates, len(pending))
+						return notify.Unrecoverable(held, notify.DefaultReason)
 					}
 					return notify.Unrecoverable(actionHeld, notify.DefaultReason)
 				}

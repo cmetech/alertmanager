@@ -66,6 +66,8 @@ type Options struct {
 	ManagedOwnerScheme, ManagedOwnerCA, ManagedOwnerKeyFile string
 	// SilenceMutationKey enables OSCAR's native silence-write guard when set.
 	SilenceMutationKey      []byte
+	InhibitionKey           []byte
+	ManagedInhibition       *config.Coordinator
 	ConversionAdmissionKeys map[string][]byte
 	ConversionCallbackKey   []byte
 	// Alerts to be used by the API. Mandatory.
@@ -222,6 +224,9 @@ func NewWithActionDialer(opts Options, dial apiv2.ActionDialer) (*API, error) {
 	if err := v2.InstallActionOwner(opts.ActionOwner, dial); err != nil {
 		return nil, err
 	}
+	// Conversion installation rebuilds its wrapper from the base handler. Mount
+	// the managed API last so it wraps every OSCAR guard and stays reachable.
+	v2.ConfigureManagedInhibition(opts.ManagedInhibition, opts.InhibitionKey)
 	connect := apiconnect.NewAPI(effective.connect)
 
 	requestsInFlight := prometheus.NewGauge(prometheus.GaugeOpts{

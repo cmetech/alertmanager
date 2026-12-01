@@ -11,6 +11,7 @@ import (
 
 	"github.com/prometheus/alertmanager/alert"
 	v2 "github.com/prometheus/alertmanager/api/v2"
+	"github.com/prometheus/alertmanager/notify"
 )
 
 // A resident follows one provider-owned pointer. The list is also the fair
@@ -24,6 +25,10 @@ type actionResident struct {
 	order, revision, epoch, recordEpoch uint64
 	unknown                             bool
 	retry                               time.Time
+	heldSince, warned, heldUntil        time.Time     // reconciliation hold: start, last WARN, end (zero: until classified)
+	backoff                             time.Duration // delay before the next retry after a failed classification
+	blockedGroup                        string        // the notification group this hold last held back
+	blockedAlerts                       int           // the admitted alerts it held back there
 	place                               *list.Element
 }
 
@@ -217,6 +222,7 @@ func (a *nativeActions) ObserveSource(owner string, source *alert.Alert, closed,
 				}
 			}
 			a.order.Remove(r.place)
+			a.releaseLocked(r)
 			delete(a.residents, key)
 			return previous, r.direct
 		}
@@ -231,6 +237,9 @@ func (a *nativeActions) ObserveSource(owner string, source *alert.Alert, closed,
 	r.source = source
 	r.revision++
 	r.unknown = possible
+	if !possible {
+		a.releaseLocked(r)
+	}
 	if g := a.graph; g != nil {
 		r.epoch = g.epoch
 		if possible {
@@ -404,7 +413,7 @@ func (a *nativeActions) recoverOne(g *actionGraph) bool {
 		}
 		r = g.cursor.Value.(*actionResident)
 		g.cursor = g.cursor.Next()
-	} else if e := g.dirty.Front(); e != nil && !time.Now().Before(e.Value.(*actionResident).retry) {
+	} else if e := g.due(); e != nil {
 		r = e.Value.(*actionResident)
 		g.dirty.Remove(e)
 		delete(g.queued, r)
@@ -434,10 +443,16 @@ func (a *nativeActions) recoverOne(g *actionGraph) bool {
 		if possible {
 			a.uncertainLocked(r)
 			r.epoch = epoch
+			r.retry = time.Time{} // A new epoch or graph classifies at once.
 			g.enqueue(r)
 		} else {
 			a.installMemberLocked(g, r, nil, source)
 		}
+		return true
+	}
+	if g.scanning && time.Now().Before(r.retry) {
+		g.enqueue(r) // A rescan keeps the backoff; a full queue starts another pass.
+		a.mu.Unlock()
 		return true
 	}
 	a.uncertainLocked(r)
@@ -451,16 +466,14 @@ func (a *nativeActions) recoverOne(g *actionGraph) bool {
 		return true
 	}
 	if err != nil {
-		r.retry = time.Now().Add(time.Second)
-		g.enqueue(r)
+		a.retryLocked(g, r, err)
 		return true
 	}
 	var member *alert.Alert
 	if p != nil {
 		member, err = effectiveMember(source, *p)
 		if err != nil {
-			r.retry = time.Now().Add(time.Second)
-			g.enqueue(r)
+			a.retryLocked(g, r, err)
 			return true
 		}
 	} else {
@@ -478,8 +491,7 @@ func (a *nativeActions) installMemberLocked(g *actionGraph, r *actionResident, p
 				old.p.SeverityRevision == p.SeverityRevision && old.p.Floor != p.Floor || old.p.LifecycleSeq == p.LifecycleSeq && old.p.State != p.State ||
 				old.p.State == "resolved" && p.State != "resolved") {
 			a.uncertainLocked(r)
-			r.retry = time.Now().Add(time.Second)
-			g.enqueue(r)
+			a.retryLocked(g, r, actionHeld)
 			return false
 		}
 	}
@@ -508,7 +520,122 @@ func (a *nativeActions) installMemberLocked(g *actionGraph, r *actionResident, p
 	g.dispatcher.ReplaceProjection(g.ctx, old, member)
 	r.routed, r.routedGeneration, r.unknown, r.epoch = member, g.generation, false, g.epoch
 	r.revision++
+	a.releaseLocked(r)
 	return true
+}
+
+// due returns the first queued resident whose retry time has passed, so a
+// backed-off resident never delays the ones queued behind it. The queue holds
+// at most 256 residents.
+func (g *actionGraph) due() *list.Element {
+	if g.dirty.Len() == 0 {
+		return nil
+	}
+	now := time.Now()
+	for e := g.dirty.Front(); e != nil; e = e.Next() {
+		if !now.Before(e.Value.(*actionResident).retry) {
+			return e
+		}
+	}
+	return nil
+}
+
+// retryLocked keeps r held for reconciliation after a failed classification and
+// queues its next try after 1, 2, 4, 8, 16, then 30 s. A re-send (ObserveSource),
+// an OSCAR publication or a new epoch still reclassifies or installs it at once.
+func (a *nativeActions) retryLocked(g *actionGraph, r *actionResident, err error) {
+	now := time.Now()
+	a.holdLocked(r, now, v2.HeldReason(err), time.Time{})
+	r.backoff = min(max(2*r.backoff, time.Second), 30*time.Second)
+	r.retry = now.Add(r.backoff)
+	g.enqueue(r)
+}
+
+// holdLocked counts one hold decision for r, starts its hold (again, if the
+// previous one ended at heldUntil), keeps it until the given end, and logs one
+// WARN per 10 minutes once it has lasted more than 5 minutes.
+func (a *nativeActions) holdLocked(r *actionResident, now time.Time, reason string, until time.Time) {
+	if r.heldSince.IsZero() || !r.heldUntil.IsZero() && now.After(r.heldUntil) {
+		r.heldSince, r.warned, r.blockedGroup, r.blockedAlerts = now, time.Time{}, "", 0
+		a.held[r] = struct{}{}
+	}
+	r.heldUntil = until
+	a.ledgerMetrics.heldForReconciliation(reason)
+	if age := now.Sub(r.heldSince); age > 5*time.Minute && now.Sub(r.warned) >= 10*time.Minute {
+		r.warned = now
+		args := []any{"fingerprint", r.source.Fingerprint().String(), "reason", reason, "age", age.Truncate(time.Second).String()}
+		if r.blockedGroup != "" {
+			args = append(args, "group_blocked", true, "group", r.blockedGroup, "blocked_alerts", r.blockedAlerts)
+		}
+		a.logger.Warn("Native alert held for reconciliation", args...)
+	}
+}
+
+// releaseLocked ends r's reconciliation hold and its backoff.
+func (a *nativeActions) releaseLocked(r *actionResident) {
+	if !r.heldSince.IsZero() {
+		r.heldSince, r.warned, r.heldUntil, r.backoff, r.retry = time.Time{}, time.Time{}, time.Time{}, 0, time.Time{}
+		r.blockedGroup, r.blockedAlerts = "", 0
+		delete(a.held, r)
+	}
+}
+
+// heldCount ends the holds whose last flush is more than three group intervals
+// ago and returns the alerts still held. It costs O(held alerts).
+func (a *nativeActions) heldCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	for r := range a.held {
+		if !r.heldUntil.IsZero() && now.After(r.heldUntil) {
+			a.releaseLocked(r)
+		}
+	}
+	return len(a.held)
+}
+
+// trackHold records a flush hold of source as a reconciliation hold of its
+// resident and reports whether it is covered by the gauge and the WARN, so the
+// flush failure can be logged at debug level. An unclassified resident stays held
+// until it is classified. Any other reconciliation hold (an inhibition dependency,
+// a lease or graph that is not current, a stale group copy, a journal refusal)
+// lasts while flushes keep meeting it, until three group intervals after the last
+// (a slow flush must not restart it).
+// Other errors (backoff, timeouts, unavailability) are not covered.
+func (a *nativeActions) trackHold(ctx context.Context, source *alert.Alert, err error) bool {
+	reason := v2.HeldReason(err)
+	if reason != actionHeld.Error() {
+		return false
+	}
+	interval, _ := notify.GroupInterval(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r := a.residents[residentKey(source.ActionOwner(), source)]
+	if r == nil {
+		return false
+	}
+	now := time.Now()
+	var until time.Time
+	if !r.unknown {
+		until = now.Add(3 * interval)
+	}
+	a.holdLocked(r, now, reason, until)
+	return true
+}
+
+// blockedGroup records, for each held member, that its hold held back the
+// delivery of its notification group and how many admitted alerts it held back.
+// The member's next WARN reports it.
+func (a *nativeActions) blockedGroup(ctx context.Context, members []*alert.Alert, admitted int) {
+	group, _ := notify.GroupKey(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, m := range members {
+		s := m.ProviderSource()
+		if r := a.residents[residentKey(s.ActionOwner(), s)]; r != nil && !r.heldSince.IsZero() {
+			r.blockedGroup, r.blockedAlerts = group, admitted
+		}
+	}
 }
 
 // A journal turn pins the graph and epoch before any blocking work. The
@@ -614,7 +741,7 @@ func (a *nativeActions) finalPublication(g *actionGraph, members []*alert.Alert,
 			views = append(views, view.NotificationMember())
 		}
 		for _, v := range views {
-			if g.inhibitor.MayDependOnUnresolved(v.Labels, s.Fingerprint()) || g.inhibitor.HasInhibitor(v.Labels, s.Fingerprint()) {
+			if g.inhibitor.MayDependOnUnresolved(v.Labels, s.Fingerprint()) || g.inhibitor.HoldsView(fence.ctx, v, s.Fingerprint()) {
 				return false
 			}
 		}
