@@ -1,3 +1,27 @@
+## Unreleased — Ordinary re-sends after a native restart keep their open episode (OSC-401)
+
+- Fixed: after a native restart, an ordinary (unsigned, unmanaged) alert re-sent with a new
+  `startsAt` for an episode still firing in the OSCAR journal was held, retried every second and
+  hidden for up to an hour, and its clear was held too, so History stayed firing. Trap, webhook and
+  SMTP receivers stamp each report with its own time, so every restart hit this. Native now adopts
+  the journal episode's start for such a re-send (a firing report at or after it; a resolve at or
+  after its millisecond truncation, including start=end clears) and delivers it as that episode.
+  Reports, clears and re-fires queued during boot recovery apply in order to that episode, and a
+  clear that carries the millisecond start read back from the API or History resolves it. A
+  repeated clear with a later start after the episode resolved replays that closure instead of
+  being held.
+- Unchanged: an earlier start (including a firing re-send at the millisecond-truncated start), a
+  closed episode, signed conversion, managed-receiver and manual sources keep exact identity.
+- Accepted trade-off: a problem that cleared and re-fired while native was down, with the clear
+  lost, continues as one episode (one History record, no new ticket; the original stays open), as
+  upstream merging does while an alert is resident. This is not bounded in wall-clock time: OSCAR's
+  absent-episode expiry counts only while native holds a live lease and restarts its clock when
+  OSCAR restarts, so after an outage of any length a re-fire within the first hour of native uptime
+  merges into the episode opened before the outage.
+- Cost: once per affected fingerprint after a restart, adoption adds one provider store and a
+  hand-off drain (about 5 to 7 journal calls, including one firing lifecycle write), instead of one
+  `recover` call per second for up to an hour. The common path is unchanged.
+
 ## Unreleased — Native boot recovery reads its pages back to back (OSC-398)
 
 - Fixed: after a native restart, or a lease-epoch change such as an OSCAR middleware restart,
