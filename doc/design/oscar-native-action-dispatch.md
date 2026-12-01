@@ -37,6 +37,26 @@ for excess pairs until their observations clear. Uncertainty carries no
 confirmed inhibitor fingerprint. Independent work can proceed while a source
 proof is outstanding.
 
+Alerts are memory-only, so after a restart no member is resident for an open
+journal episode. Trap, webhook and SMTP receivers stamp each ordinary report
+with its own time. An unsigned, unmanaged, non-manual member of the episode's
+fingerprint belongs to that firing episode when it starts at or after the
+episode start; a resolve belongs to it when it starts at or after the start's
+millisecond truncation (the precision read back from the API or History) and
+ends no earlier. Its edges project on the episode's own variant, so reports, a
+clear and a re-fire queued during boot recovery apply in order. The recovery
+worker then replaces the exact provider member with a copy carrying the
+journal start, the start a resident merge would have kept, and the exact rules
+publish the copy. Dispatch-path classification never replaces a member. An
+earlier firing start, a closed episode, signed conversion, managed and manual
+sources keep exact identity. Accepted trade-off: a problem that cleared and
+re-fired while native was down, with the clear lost, continues the open
+episode, so History keeps one record and no second fired action runs. This is
+not bounded in wall-clock time. The journal's absent-episode expiry counts only
+while native holds a live lease and restarts its clock when OSCAR restarts, so
+after an outage of any length a re-fire within the first hour of native uptime
+merges into the episode opened before the outage.
+
 Provider mutations synchronously retire the old proof. Graph and epoch checks
 fence stale subscribers, blocked lookups and new provider entry. The worker
 uses a 256-item dirty queue and an incremental resident cursor on overflow.
@@ -259,10 +279,12 @@ same recipient remains held for reconciliation. A later flush evaluates a
 distinct rendered recipient under its own deterministic identity.
 
 At takeover the native owner pages firing projections and distinct retained
-source keys. Each recovery turn pins its lease epoch. The first turn of a new epoch marks resident projections uncertain before recording any page cursor. A firing slot omitted after another owner closed it must refresh its exact journal row. Page cursors resume after transient failures within their epoch. Each turn
-reads at most 100 firing projections and 64 distinct source keys, irrespective
-of each key's historical interval count. Ordinary entry requires complete
-recovery. A conservative membership hit selects the new indexed exact-interval
+source keys. Each recovery turn pins its lease epoch. The first turn of a new epoch marks resident projections uncertain before recording any page cursor. A firing slot omitted after another owner closed it must refresh its exact journal row. Page cursors resume after transient failures within their epoch. A turn
+reads pages of 100 firing projections and 100 distinct source keys back to back
+until both scans finish, irrespective of each key's historical interval count,
+and re-checks its epoch after every page; there is no idle wait between pages.
+Start and completion (pages, keys, duration) are logged at INFO. Ordinary entry
+requires complete recovery. A conservative membership hit selects the new indexed exact-interval
 lookup. The matching A2 schema upgrade and private lease marker
 `terminal_observations: 2` are required.
 

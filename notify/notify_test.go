@@ -596,6 +596,52 @@ func TestRetryStageWithErrorCode(t *testing.T) {
 	}
 }
 
+// OSC-403 AC-4: a failure made only of quiet holds logs at debug level.
+func TestFailureLevelQuietHolds(t *testing.T) {
+	t.Parallel()
+	held, other := errors.New("ACTION_RECONCILIATION_REQUIRED"), errors.New("NATIVE_UNAVAILABLE")
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want slog.Level
+	}{
+		{"plain", context.Background(), held, slog.LevelError},
+		{"quiet", context.Background(), Quiet(held), slog.LevelDebug},
+		{"wrapped quiet", context.Background(), fmt.Errorf("team/webhook[0]: notify retry canceled: %w", Quiet(held)), slog.LevelDebug},
+		{"joined quiet", context.Background(), errors.Join(Quiet(held), Quiet(held)), slog.LevelDebug},
+		{"quiet and loud", context.Background(), errors.Join(Quiet(held), other), slog.LevelError},
+		{"canceled", canceled, other, slog.LevelDebug},
+	} {
+		require.Equal(t, tc.want, FailureLevel(tc.ctx, tc.err), tc.name)
+	}
+	require.ErrorIs(t, Quiet(held), held)
+	require.Equal(t, held.Error(), Quiet(held).Error())
+}
+
+func TestRetryStageLogsQuietHoldAtDebug(t *testing.T) {
+	t.Parallel()
+	i := Integration{
+		name: "test",
+		notifier: notifierFunc(func(context.Context, ...*alert.Alert) NotifyVerdict {
+			return Unrecoverable(Quiet(errors.New("ACTION_RECONCILIATION_REQUIRED")), DefaultReason)
+		}),
+		rs: sendResolved(false),
+	}
+	r := NewRetryStage(i, "", NewMetrics(prometheus.NewRegistry(), featurecontrol.NoopFlags{}), eventrecorder.NopRecorder())
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx := WithFiringAlerts(context.Background(), []uint64{0})
+	_, _, err := r.Exec(ctx, logger, alert.New(model.Alert{EndsAt: time.Now().Add(time.Hour)}, time.Time{}, false))
+	require.ErrorContains(t, err, "ACTION_RECONCILIATION_REQUIRED")
+	var entry map[string]any
+	require.NoError(t, json.NewDecoder(&logs).Decode(&entry))
+	require.Equal(t, "DEBUG", entry["level"])
+	require.Equal(t, "Notify failed", entry["msg"])
+}
+
 func TestRetryStageWithContextCanceled(t *testing.T) {
 	t.Parallel()
 
