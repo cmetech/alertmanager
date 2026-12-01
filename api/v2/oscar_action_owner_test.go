@@ -179,8 +179,15 @@ func mustRaw(t *testing.T, v any) json.RawMessage {
 func TestOscarActionRecoveryRequiresExactSource(t *testing.T) {
 	t.Parallel()
 	source := alert.New(model.Alert{Labels: model.LabelSet{"severity": "major"}, StartsAt: time.Now(), EndsAt: time.Now().Add(time.Hour)}, time.Now(), false)
-	owner := newNativeActionOwner(defaultActionAuthority, nil, testActionDispatch{})
 	proj := EpisodeProjection{episodeUpdate: episodeUpdate{EpisodeRef: EpisodeRef{AuthorityID: defaultActionAuthority, EpisodeID: "11111111-1111-4111-8111-111111111113", Generation: 1, VariantRevision: 1}, NativeVariant: variantOf(source), State: "firing", SourceSeverity: "major", ActiveSince: source.StartsAt.UTC().Format(time.RFC3339Nano), LifecycleSeq: 1}, Floor: "critical", SeverityRevision: 1}
+	var writes []episodeUpdate
+	owner := newNativeActionOwner(defaultActionAuthority, actionRPCFunc(func(_ context.Context, cmd string, args map[string]any, out any) error {
+		require.Equal(t, "project-episode", cmd)
+		u := args["update"].(episodeUpdate)
+		writes = append(writes, u)
+		*out.(*EpisodeProjection) = EpisodeProjection{episodeUpdate: u, ID: proj.ID}
+		return nil
+	}), testActionDispatch{})
 	owner.lease = actionLease{Epoch: 2, ExpiresAt: time.Now().Add(time.Minute)}
 	owner.recovered = true
 	require.NoError(t, owner.restoreEpisode(proj))
@@ -188,7 +195,18 @@ func TestOscarActionRecoveryRequiresExactSource(t *testing.T) {
 	other.StartsAt = source.StartsAt.Add(time.Nanosecond)
 	owner.observe("", &other, false)
 	_, err := owner.Project(t.Context(), &other)
+	require.ErrorIs(t, err, unverified, "the member itself still needs the exact start")
+	// OSC-401: its later-start edge is applied to the restored episode, on that episode's variant.
+	require.Len(t, writes, 1)
+	require.Equal(t, proj.EpisodeRef, writes[0].EpisodeRef)
+	require.Equal(t, proj.NativeVariant, writes[0].NativeVariant)
+	require.EqualValues(t, 2, writes[0].LifecycleSeq)
+	earlier := *source
+	earlier.StartsAt = source.StartsAt.Add(-time.Nanosecond)
+	owner.observe("", &earlier, false)
+	_, err = owner.Project(t.Context(), &earlier)
 	require.ErrorIs(t, err, unverified)
+	require.Len(t, writes, 1, "an earlier start applies nothing")
 }
 
 func TestOscarActionRecoveryFollowsReservationAndTargetSuccessors(t *testing.T) {
