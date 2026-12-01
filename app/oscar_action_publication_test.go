@@ -468,6 +468,7 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 		repeat                               time.Duration
 	}
 	contacts := map[string]fixtureContact{}
+	lookupRecords := map[string]map[string]any{}
 	pending := map[string]string{}
 	nextEligible := map[string]time.Time{}
 	confirmed := map[string]time.Time{}
@@ -664,6 +665,7 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 					pending[scope], tokens[id] = id, token
 					contacts[id] = fixtureContact{scope, key, delivery, receiver, terminal, time.Duration(target["repeat_interval_us"].(float64)) * time.Microsecond}
 					claims[delivery] = m["native_variant"].(map[string]any)["fingerprint"].(string)
+					lookupRecords[id] = map[string]any{"operation_id": id, "target_key": key, "state": "entered"}
 					reply["state"], reply["entry_token"], reply["target_key"], reply["target"] = "entered", token, key, target
 					reply["permit_expires_at"], reply["lease_expires_at"] = time.Now().Add(30*time.Second), leaseExpiry
 					if shortPermit && terminal && terminalCommands == 1 && n == 0 {
@@ -718,6 +720,8 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 						longSettled++
 					}
 				}
+				lookupRecords[id] = map[string]any{"operation_id": id, "target_key": c.targetKey, "state": outcome,
+					"evidence": m["receipt"].(map[string]any)["evidence"]}
 				if outcome != "unknown" {
 					delete(pending, c.scope)
 				}
@@ -729,12 +733,22 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 			response = ids
 		case "lookup-cohort":
 			ids := cmd["operation_ids"].([]any)
-			if !excludedFailure || len(ids) != 1 || ids[0] != shortID || shortID == "" || failedSettles != 1 {
-				t.Errorf("unexpected reconciliation lookup %v", ids)
+			if excludedFailure {
+				if len(ids) != 1 || ids[0] != shortID || shortID == "" || failedSettles != 1 {
+					t.Errorf("unexpected reconciliation lookup %v", ids)
+				}
+				failedLookups++
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
 			}
-			failedLookups++
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+			// Reload can cancel an admission before its reply; expose only the fixture's durable truth.
+			var err error
+			response, err = fixtureCohortLookup(ids, lookupRecords)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 		default:
 			t.Errorf("unexpected private command %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -1309,4 +1323,40 @@ receivers:
 	require.Len(t, entries, 1)
 	require.Equal(t, stamp, entries[0].Timestamp.AsTime())
 	return members
+}
+
+// fixtureCohortLookup never reconstructs a token or claims an unrecorded admission succeeded.
+func fixtureCohortLookup(ids []any, records map[string]map[string]any) ([]map[string]any, error) {
+	rows := make([]map[string]any, 0, len(ids))
+	for _, value := range ids {
+		id, ok := value.(string)
+		parsed, err := uuid.Parse(id)
+		if !ok || err != nil || parsed.String() != id {
+			return nil, fmt.Errorf("invalid cohort lookup identity %v", value)
+		}
+		if row, exists := records[id]; exists {
+			rows = append(rows, row)
+		} else {
+			rows = append(rows, map[string]any{"operation_id": id, "state": "missing"})
+		}
+	}
+	return rows, nil
+}
+
+func TestFixtureCohortLookupPreservesAdmissionTruth(t *testing.T) {
+	known, missing := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", uuid.NewString()
+	records := map[string]map[string]any{known: {"operation_id": known, "target_key": strings.Repeat("a", 64), "state": "entered"}}
+	rows, err := fixtureCohortLookup([]any{missing, known}, records)
+	require.NoError(t, err)
+	require.Equal(t, []map[string]any{{"operation_id": missing, "state": "missing"}, records[known]}, rows)
+	require.NotContains(t, rows[1], "entry_token")
+	require.Len(t, records, 1)
+	records[known] = map[string]any{"operation_id": known, "target_key": strings.Repeat("a", 64), "state": "confirmed", "evidence": "accepted"}
+	rows, err = fixtureCohortLookup([]any{known}, records)
+	require.NoError(t, err)
+	require.Equal(t, records[known], rows[0])
+	for _, invalid := range []any{nil, 42, "not-an-operation-id", strings.ToUpper(known)} {
+		_, err := fixtureCohortLookup([]any{invalid}, records)
+		require.Error(t, err)
+	}
 }
