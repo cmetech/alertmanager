@@ -82,11 +82,7 @@ func (r RetryStage) Exec(ctx context.Context, l *slog.Logger, alerts ...*alert.A
 	if err != nil {
 		r.integration.recordFailure(span, failureReason, err)
 		r.metrics.numTotalFailedNotifications.WithLabelValues(append(r.labelValues, failureReason.String())...).Inc()
-		if errors.Is(ctx.Err(), context.Canceled) {
-			l.Debug("Notify failed", "reason", failureReason.String(), "err", err)
-		} else {
-			l.Error("Notify failed", "reason", failureReason.String(), "err", err)
-		}
+		l.Log(ctx, FailureLevel(ctx, err), "Notify failed", "reason", failureReason.String(), "err", err)
 	}
 	return ctx, alerts, err
 }
