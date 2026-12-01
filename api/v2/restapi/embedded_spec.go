@@ -250,6 +250,9 @@ func init() {
             "$ref": "#/parameters/oscarActionSignature"
           },
           {
+            "$ref": "#/parameters/oscarActionScope"
+          },
+          {
             "type": "string",
             "description": "Signed recovery directive required only for a freshly fenced policy recovery submission.",
             "name": "X-Oscar-Action-Recovery",
@@ -304,6 +307,75 @@ func init() {
         }
       }
     },
+    "/oscar/actions/contact-check": {
+      "post": {
+        "description": "Private owner check for one frozen human worker contact. Performs no admission or settlement.",
+        "tags": [
+          "alert"
+        ],
+        "operationId": "checkOscarActionContact",
+        "parameters": [
+          {
+            "$ref": "#/parameters/oscarActionSender"
+          },
+          {
+            "$ref": "#/parameters/oscarActionKeyId"
+          },
+          {
+            "$ref": "#/parameters/oscarActionTime"
+          },
+          {
+            "$ref": "#/parameters/oscarActionSubject"
+          },
+          {
+            "$ref": "#/parameters/oscarActionGrant"
+          },
+          {
+            "$ref": "#/parameters/oscarActionSignature"
+          },
+          {
+            "$ref": "#/parameters/oscarActionScope"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarContactCheck"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact authorized request bytes including fresh nonce",
+            "schema": {
+              "$ref": "#/definitions/oscarContactCheck"
+            },
+            "headers": {
+              "X-Oscar-Contact-Response": {
+                "type": "string",
+                "description": "Operator HMAC over purpose, request signature and exact response digest"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid contact binding"
+          },
+          "401": {
+            "description": "Invalid action assertion"
+          },
+          "403": {
+            "description": "Contact permission denied"
+          },
+          "409": {
+            "description": "Changed or unavailable contact"
+          },
+          "503": {
+            "description": "Native authority unavailable"
+          }
+        }
+      }
+    },
     "/oscar/actions/eligibility": {
       "post": {
         "description": "Evaluate current eligibility without issuing a permit. Requires an exact-body Middleware action assertion.",
@@ -329,6 +401,9 @@ func init() {
           },
           {
             "$ref": "#/parameters/oscarActionSignature"
+          },
+          {
+            "$ref": "#/parameters/oscarActionScope"
           },
           {
             "name": "body",
@@ -398,6 +473,9 @@ func init() {
           },
           {
             "$ref": "#/parameters/oscarActionSignature"
+          },
+          {
+            "$ref": "#/parameters/oscarActionScope"
           },
           {
             "type": "string",
@@ -536,6 +614,102 @@ func init() {
           },
           "500": {
             "$ref": "#/responses/InternalServerError"
+          }
+        }
+      }
+    },
+    "/oscar/alerts/scoped-page": {
+      "post": {
+        "description": "Read a native page under an operator-signed authority. See docs/alerts_api.md for the HMAC transcript and limits.",
+        "tags": [
+          "alert"
+        ],
+        "operationId": "getOscarScopedAlertsPage",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "operator",
+            "name": "X-Oscar-Read-Sender",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "v1",
+            "name": "X-Oscar-Read-Key-Id",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Unix timestamp in seconds",
+            "name": "X-Oscar-Read-Time",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Unpadded base64url of the acting operator ID",
+            "name": "X-Oscar-Read-Subject",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "read:alerts",
+            "name": "X-Oscar-Read-Grant",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Hex HMAC-SHA256 over the scoped read transcript",
+            "name": "X-Oscar-Read-Signature",
+            "in": "header",
+            "required": true
+          },
+          {
+            "name": "request",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarScopedPageRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized native page with contract version 2",
+            "schema": {
+              "$ref": "#/definitions/oscarAlertPage"
+            },
+            "headers": {
+              "X-Oscar-Scoped-Page-Version": {
+                "type": "string",
+                "description": "Signed scope contract version 1"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid envelope, policy or paging parameters"
+          },
+          "401": {
+            "description": "Invalid read assertion or operator key unavailable"
+          },
+          "405": {
+            "description": "Method must be POST"
+          },
+          "408": {
+            "description": "Request body read deadline expired"
+          },
+          "413": {
+            "description": "Body exceeds the read limit"
+          },
+          "500": {
+            "$ref": "#/responses/InternalServerError"
+          },
+          "503": {
+            "description": "Overall request timeout expired, concurrent read limit reached, or transport read deadline unavailable"
           }
         }
       }
@@ -1619,6 +1793,47 @@ func init() {
         }
       }
     },
+    "oscarContactCheck": {
+      "type": "object",
+      "required": [
+        "nonce",
+        "operation_id",
+        "command_digest",
+        "episode_ref",
+        "severity_revision",
+        "target_key",
+        "effect_digest"
+      ],
+      "properties": {
+        "command_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "effect_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "episode_ref": {
+          "$ref": "#/definitions/oscarEpisodeRef"
+        },
+        "nonce": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "severity_revision": {
+          "type": "integer"
+        },
+        "target_key": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
     "oscarDispatchTarget": {
       "type": "object",
       "required": [
@@ -1922,6 +2137,54 @@ func init() {
         }
       }
     },
+    "oscarPageScopeGroup": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "field",
+              "operator",
+              "value"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "pattern": "^label:.+"
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "isAnyOf"
+                ]
+              },
+              "value": {
+                "description": "A string for equals or an array of 1 through 100 strings for isAnyOf.",
+                "x-elm-json-value": true
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "logicOperator": {
+          "type": "string",
+          "enum": [
+            "and",
+            "or"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "x-elm-omit-absent": "logicOperator"
+    },
     "oscarPolicyBinding": {
       "type": "object",
       "required": [
@@ -1986,6 +2249,63 @@ func init() {
           ]
         }
       }
+    },
+    "oscarScopedPageRequest": {
+      "type": "object",
+      "required": [
+        "version",
+        "scope",
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "description": "Existing OSCAR GET page parameters, each represented as an array of strings.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "unrestricted",
+            "allow",
+            "deny"
+          ],
+          "properties": {
+            "allow": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/definitions/oscarPageScopeGroup"
+              }
+            },
+            "deny": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/definitions/oscarPageScopeGroup"
+              }
+            },
+            "unrestricted": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "version": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "peerStatus": {
       "type": "object",
@@ -2163,6 +2483,12 @@ func init() {
       "name": "X-Oscar-Action-Key-Id",
       "in": "header",
       "required": true
+    },
+    "oscarActionScope": {
+      "type": "string",
+      "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+      "name": "X-Oscar-Action-Scope",
+      "in": "header"
     },
     "oscarActionSender": {
       "type": "string",
@@ -2509,6 +2835,12 @@ func init() {
           },
           {
             "type": "string",
+            "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+            "name": "X-Oscar-Action-Scope",
+            "in": "header"
+          },
+          {
+            "type": "string",
             "description": "Signed recovery directive required only for a freshly fenced policy recovery submission.",
             "name": "X-Oscar-Action-Recovery",
             "in": "header"
@@ -2562,6 +2894,96 @@ func init() {
         }
       }
     },
+    "/oscar/actions/contact-check": {
+      "post": {
+        "description": "Private owner check for one frozen human worker contact. Performs no admission or settlement.",
+        "tags": [
+          "alert"
+        ],
+        "operationId": "checkOscarActionContact",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Sender",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Key-Id",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Time",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Subject",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Grant",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Signature",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+            "name": "X-Oscar-Action-Scope",
+            "in": "header"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarContactCheck"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact authorized request bytes including fresh nonce",
+            "schema": {
+              "$ref": "#/definitions/oscarContactCheck"
+            },
+            "headers": {
+              "X-Oscar-Contact-Response": {
+                "type": "string",
+                "description": "Operator HMAC over purpose, request signature and exact response digest"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid contact binding"
+          },
+          "401": {
+            "description": "Invalid action assertion"
+          },
+          "403": {
+            "description": "Contact permission denied"
+          },
+          "409": {
+            "description": "Changed or unavailable contact"
+          },
+          "503": {
+            "description": "Native authority unavailable"
+          }
+        }
+      }
+    },
     "/oscar/actions/eligibility": {
       "post": {
         "description": "Evaluate current eligibility without issuing a permit. Requires an exact-body Middleware action assertion.",
@@ -2605,6 +3027,12 @@ func init() {
             "name": "X-Oscar-Action-Signature",
             "in": "header",
             "required": true
+          },
+          {
+            "type": "string",
+            "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+            "name": "X-Oscar-Action-Scope",
+            "in": "header"
           },
           {
             "name": "body",
@@ -2692,6 +3120,12 @@ func init() {
             "name": "X-Oscar-Action-Signature",
             "in": "header",
             "required": true
+          },
+          {
+            "type": "string",
+            "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+            "name": "X-Oscar-Action-Scope",
+            "in": "header"
           },
           {
             "type": "string",
@@ -2843,6 +3277,105 @@ func init() {
             "schema": {
               "type": "string"
             }
+          }
+        }
+      }
+    },
+    "/oscar/alerts/scoped-page": {
+      "post": {
+        "description": "Read a native page under an operator-signed authority. See docs/alerts_api.md for the HMAC transcript and limits.",
+        "tags": [
+          "alert"
+        ],
+        "operationId": "getOscarScopedAlertsPage",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "operator",
+            "name": "X-Oscar-Read-Sender",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "v1",
+            "name": "X-Oscar-Read-Key-Id",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Unix timestamp in seconds",
+            "name": "X-Oscar-Read-Time",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Unpadded base64url of the acting operator ID",
+            "name": "X-Oscar-Read-Subject",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "read:alerts",
+            "name": "X-Oscar-Read-Grant",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Hex HMAC-SHA256 over the scoped read transcript",
+            "name": "X-Oscar-Read-Signature",
+            "in": "header",
+            "required": true
+          },
+          {
+            "name": "request",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarScopedPageRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized native page with contract version 2",
+            "schema": {
+              "$ref": "#/definitions/oscarAlertPage"
+            },
+            "headers": {
+              "X-Oscar-Scoped-Page-Version": {
+                "type": "string",
+                "description": "Signed scope contract version 1"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid envelope, policy or paging parameters"
+          },
+          "401": {
+            "description": "Invalid read assertion or operator key unavailable"
+          },
+          "405": {
+            "description": "Method must be POST"
+          },
+          "408": {
+            "description": "Request body read deadline expired"
+          },
+          "413": {
+            "description": "Body exceeds the read limit"
+          },
+          "500": {
+            "description": "Internal server error",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "503": {
+            "description": "Overall request timeout expired, concurrent read limit reached, or transport read deadline unavailable"
           }
         }
       }
@@ -3360,6 +3893,60 @@ func init() {
           "type": "integer"
         }
       }
+    },
+    "OscarPageScopeGroupItemsItems0": {
+      "type": "object",
+      "required": [
+        "field",
+        "operator",
+        "value"
+      ],
+      "properties": {
+        "field": {
+          "type": "string",
+          "pattern": "^label:.+"
+        },
+        "operator": {
+          "type": "string",
+          "enum": [
+            "equals",
+            "isAnyOf"
+          ]
+        },
+        "value": {
+          "description": "A string for equals or an array of 1 through 100 strings for isAnyOf.",
+          "x-elm-json-value": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "OscarScopedPageRequestScope": {
+      "type": "object",
+      "required": [
+        "unrestricted",
+        "allow",
+        "deny"
+      ],
+      "properties": {
+        "allow": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/oscarPageScopeGroup"
+          }
+        },
+        "deny": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/oscarPageScopeGroup"
+          }
+        },
+        "unrestricted": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "alert": {
       "type": "object",
@@ -4050,6 +4637,48 @@ func init() {
         }
       }
     },
+    "oscarContactCheck": {
+      "type": "object",
+      "required": [
+        "nonce",
+        "operation_id",
+        "command_digest",
+        "episode_ref",
+        "severity_revision",
+        "target_key",
+        "effect_digest"
+      ],
+      "properties": {
+        "command_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "effect_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "episode_ref": {
+          "$ref": "#/definitions/oscarEpisodeRef"
+        },
+        "nonce": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "severity_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "target_key": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
     "oscarDispatchTarget": {
       "type": "object",
       "required": [
@@ -4345,6 +4974,31 @@ func init() {
         }
       }
     },
+    "oscarPageScopeGroup": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/OscarPageScopeGroupItemsItems0"
+          }
+        },
+        "logicOperator": {
+          "type": "string",
+          "enum": [
+            "and",
+            "or"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "x-elm-omit-absent": "logicOperator"
+    },
     "oscarPolicyBinding": {
       "type": "object",
       "required": [
@@ -4410,6 +5064,63 @@ func init() {
           ]
         }
       }
+    },
+    "oscarScopedPageRequest": {
+      "type": "object",
+      "required": [
+        "version",
+        "scope",
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "description": "Existing OSCAR GET page parameters, each represented as an array of strings.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "unrestricted",
+            "allow",
+            "deny"
+          ],
+          "properties": {
+            "allow": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/definitions/oscarPageScopeGroup"
+              }
+            },
+            "deny": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/definitions/oscarPageScopeGroup"
+              }
+            },
+            "unrestricted": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "version": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "peerStatus": {
       "type": "object",
@@ -4587,6 +5298,12 @@ func init() {
       "name": "X-Oscar-Action-Key-Id",
       "in": "header",
       "required": true
+    },
+    "oscarActionScope": {
+      "type": "string",
+      "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+      "name": "X-Oscar-Action-Scope",
+      "in": "header"
     },
     "oscarActionSender": {
       "type": "string",

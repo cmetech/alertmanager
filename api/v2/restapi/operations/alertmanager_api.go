@@ -63,6 +63,12 @@ func NewAlertmanagerAPI(spec *loads.Document) *AlertmanagerAPI {
 
 		JSONProducer: runtime.JSONProducer(),
 
+		AlertCheckOscarActionContactHandler: alert.CheckOscarActionContactHandlerFunc(func(params alert.CheckOscarActionContactParams) middleware.Responder {
+			_ = params
+
+			return middleware.NotImplemented("operation alert.CheckOscarActionContact has not yet been implemented")
+		}),
+
 		SilenceDeleteSilenceHandler: silence.DeleteSilenceHandlerFunc(func(params silence.DeleteSilenceParams) middleware.Responder {
 			_ = params
 
@@ -109,6 +115,12 @@ func NewAlertmanagerAPI(spec *loads.Document) *AlertmanagerAPI {
 			_ = params
 
 			return middleware.NotImplemented("operation oscar_inhibition.GetOscarInhibitionStatus has not yet been implemented")
+		}),
+
+		AlertGetOscarScopedAlertsPageHandler: alert.GetOscarScopedAlertsPageHandlerFunc(func(params alert.GetOscarScopedAlertsPageParams) middleware.Responder {
+			_ = params
+
+			return middleware.NotImplemented("operation alert.GetOscarScopedAlertsPage has not yet been implemented")
 		}),
 
 		ReceiverGetReceiversHandler: receiver.GetReceiversHandlerFunc(func(params receiver.GetReceiversParams) middleware.Responder {
@@ -194,6 +206,8 @@ type AlertmanagerAPI struct {
 	//   - application/json
 	JSONProducer runtime.Producer
 
+	// AlertCheckOscarActionContactHandler sets the operation handler for the check oscar action contact operation
+	AlertCheckOscarActionContactHandler alert.CheckOscarActionContactHandler
 	// SilenceDeleteSilenceHandler sets the operation handler for the delete silence operation
 	SilenceDeleteSilenceHandler silence.DeleteSilenceHandler
 	// AlertExecuteOscarActionHandler sets the operation handler for the execute oscar action operation
@@ -210,6 +224,8 @@ type AlertmanagerAPI struct {
 	AlertGetOscarAlertsPageHandler alert.GetOscarAlertsPageHandler
 	// OscarInhibitionGetOscarInhibitionStatusHandler sets the operation handler for the get oscar inhibition status operation
 	OscarInhibitionGetOscarInhibitionStatusHandler oscar_inhibition.GetOscarInhibitionStatusHandler
+	// AlertGetOscarScopedAlertsPageHandler sets the operation handler for the get oscar scoped alerts page operation
+	AlertGetOscarScopedAlertsPageHandler alert.GetOscarScopedAlertsPageHandler
 	// ReceiverGetReceiversHandler sets the operation handler for the get receivers operation
 	ReceiverGetReceiversHandler receiver.GetReceiversHandler
 	// SilenceGetSilenceHandler sets the operation handler for the get silence operation
@@ -303,6 +319,9 @@ func (o *AlertmanagerAPI) Validate() error {
 		unregistered = append(unregistered, "JSONProducer")
 	}
 
+	if o.AlertCheckOscarActionContactHandler == nil {
+		unregistered = append(unregistered, "alert.CheckOscarActionContactHandler")
+	}
 	if o.SilenceDeleteSilenceHandler == nil {
 		unregistered = append(unregistered, "silence.DeleteSilenceHandler")
 	}
@@ -326,6 +345,9 @@ func (o *AlertmanagerAPI) Validate() error {
 	}
 	if o.OscarInhibitionGetOscarInhibitionStatusHandler == nil {
 		unregistered = append(unregistered, "oscar_inhibition.GetOscarInhibitionStatusHandler")
+	}
+	if o.AlertGetOscarScopedAlertsPageHandler == nil {
+		unregistered = append(unregistered, "alert.GetOscarScopedAlertsPageHandler")
 	}
 	if o.ReceiverGetReceiversHandler == nil {
 		unregistered = append(unregistered, "receiver.GetReceiversHandler")
@@ -441,6 +463,10 @@ func (o *AlertmanagerAPI) initHandlerCache() {
 		o.handlers = make(map[string]map[string]http.Handler)
 	}
 
+	if o.handlers["POST"] == nil {
+		o.handlers["POST"] = make(map[string]http.Handler)
+	}
+	o.handlers["POST"]["/oscar/actions/contact-check"] = alert.NewCheckOscarActionContact(o.context, o.AlertCheckOscarActionContactHandler)
 	if o.handlers["DELETE"] == nil {
 		o.handlers["DELETE"] = make(map[string]http.Handler)
 	}
@@ -473,6 +499,10 @@ func (o *AlertmanagerAPI) initHandlerCache() {
 		o.handlers["GET"] = make(map[string]http.Handler)
 	}
 	o.handlers["GET"]["/oscar/inhibition/status"] = oscar_inhibition.NewGetOscarInhibitionStatus(o.context, o.OscarInhibitionGetOscarInhibitionStatusHandler)
+	if o.handlers["POST"] == nil {
+		o.handlers["POST"] = make(map[string]http.Handler)
+	}
+	o.handlers["POST"]["/oscar/alerts/scoped-page"] = alert.NewGetOscarScopedAlertsPage(o.context, o.AlertGetOscarScopedAlertsPageHandler)
 	if o.handlers["GET"] == nil {
 		o.handlers["GET"] = make(map[string]http.Handler)
 	}
