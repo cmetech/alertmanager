@@ -321,8 +321,10 @@ func (fixturePermit) LocalValid() bool { return true }
 
 type terminalFixtureJournal struct {
 	v2.ActionJournal
-	// mu guards every field below; inspectSource callbacks run under it and
-	// must not re-enter the journal.
+	// mu guards every field below except enterDirect, which the Enter closure
+	// returned by InspectOrdinary reads after release; it is assigned before
+	// Bind. inspectSource callbacks run under mu and must not re-enter the
+	// journal.
 	mu                                 sync.Mutex
 	projections                        map[*alert.Alert]v2.EpisodeProjection
 	covered                            string
@@ -1232,7 +1234,7 @@ func TestOscarActionIncidentResolvedTailThroughDispatcher(t *testing.T) {
 			}
 			if tracked {
 				require.Len(t, j.claimed, 2)
-				require.Equal(t, []string{"confirmed", "confirmed"}, j.settled)
+				require.Equal(t, []string{"confirmed", "confirmed"}, j.settledSnapshot())
 			}
 			require.Empty(t, seen)
 		})
@@ -1402,7 +1404,7 @@ func TestPersistentResolutionHoldPreservesProgressAndFiringRepeat(t *testing.T) 
 		require.Equal(t, stamps[1], unchanged)
 	}
 	require.True(t, stamps[len(stamps)-1].After(stamps[1]))
-	require.Equal(t, []string{"confirmed", "confirmed", "confirmed"}, j.settled)
+	require.Equal(t, []string{"confirmed", "confirmed", "confirmed"}, j.settledSnapshot())
 }
 
 type lastTransitionPermit struct {
