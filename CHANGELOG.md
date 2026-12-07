@@ -1,6 +1,6 @@
 ## Unreleased — Test fixture journal synchronized for the race detector (OSC-391)
 
-- Fixed: a data race in a native-action test fixture (`terminalFixtureJournal` in `app/oscar_timing_reloader_test.go`) that failed several `app` tests under `go test -race` on Linux. The fixture now guards its state with a mutex; test code only, with no production code, assertion or skip changed.
+- Fixed: a data race in a native-action test fixture (`terminalFixtureJournal` in `app/oscar_timing_reloader_test.go`) that failed several `app` tests under `go test -race` on Linux. The fixture now guards its state with a mutex; test code only, with no production code, expected value or skip changed.
 - Verified in a `golang:1.27` Linux container: `./app/` without the four commissioning tests, and those four with their own time budget, run with no race warning. The issue's literal command `go test -race -count=3 ./app/` still exits on the default ten-minute package timeout inside a commissioning test; that timeout is older than this change and is tracked separately (OSC-518).
 
 ## Unreleased — Show alerts held for reconciliation and log routine holds at debug level (OSC-403)
