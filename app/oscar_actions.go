@@ -954,14 +954,19 @@ func (a *nativeActions) prepare(ctx context.Context, g *actionGraph, receiver, n
 				return v
 			}
 		}
+		// A tracked member the group log has not acknowledged (a joiner) must be logged,
+		// or its later resolve looks never notified and dedup drops it (OSC-544).
+		joined := slices.ContainsFunc(accepted, unacknowledged)
 		switch {
-		case (held != nil || incomplete) && !providerProgress && !slices.ContainsFunc(accepted, unacknowledged):
+		case (held != nil || incomplete) && !providerProgress && !joined:
 			// Reobserving a previous completion leaves the native repeat clock intact.
 			logMembers = nil
 		case full && len(sent) > 0 && len(accepted) == len(sent):
 			logMembers = members // Native truncation still acknowledges the original ordinary group.
 		case ordinaryAcceptance:
 			logMembers = accepted // Record successful ordinary siblings even when another contact was covered or held.
+		case joined && held == nil:
+			logMembers = accepted // A held flush is retried; the joiner is logged once it succeeds.
 		default:
 			logMembers = nil
 		}
