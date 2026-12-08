@@ -1,3 +1,15 @@
+## Unreleased — Send the resolve for an alert that joined a group after its first notification (OSC-544)
+
+- Fixed: when a tracked alert joined a native group that had already notified, its delivery was not
+  recorded in the group's notification log. After a sibling's resolve was logged, the joiner's own
+  later resolve looked never notified, so the group dropped it without sending or logging anything,
+  and OSCAR kept the alert firing (until OSC-402 expiry on 26.4.6, or for ever on older builds).
+  A delivered member the group log has not acknowledged is now logged as firing. A flush with a held
+  sibling still fails as before; the joiner is logged on the retry.
+- Changed: a group whose first flush delivers only some tracked members now records them and starts
+  the repeat clock, instead of recording nothing.
+- No wire, configuration or journal change. Rollback: the previous native image.
+
 ## Unreleased — Test fixture journal synchronized for the race detector (OSC-391)
 
 - Fixed: a data race in a native-action test fixture (`terminalFixtureJournal` in `app/oscar_timing_reloader_test.go`) that failed several `app` tests under `go test -race` on Linux. The fixture now guards its state with a mutex; test code only, with no production code, expected value or skip changed.
