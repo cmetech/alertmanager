@@ -50,6 +50,8 @@ func newReceiver(store *Store, scope, producer, group, token string, submit Subm
 	return &Receiver{store: store, scope: scope, producer: producer, group: group, credential: sha256.Sum256([]byte("Bearer " + token)), submit: submit, now: time.Now, ordinary: make(map[Key]*ordinaryStart), capacity: admissionLimit}, nil
 }
 
+var errExpiredInQueue = errors.New("firing expired while queued")
+
 type sample struct {
 	alert model.Alert
 	key   Key
@@ -191,16 +193,23 @@ func (r *Receiver) serve(w http.ResponseWriter, req *http.Request, shared bool) 
 			}
 			continue
 		}
-		if err := r.receive(req.Context(), item, now); err != nil {
+		err := r.receive(req.Context(), item, now)
+		if shared && errors.Is(err, errExpiredInQueue) {
+			err = r.store.rememberExpired(item.key, item.vm)
+		}
+		if err != nil {
 			status = http.StatusServiceUnavailable
 		}
+	}
+	if r.store.checkpointRefreshes(batch) != nil {
+		status = http.StatusServiceUnavailable
 	}
 	w.WriteHeader(status)
 }
 
 func (r *Receiver) receive(ctx context.Context, item sample, now time.Time) error {
 	if item.vm.EndsAt.After(now) && !item.vm.EndsAt.After(r.now()) {
-		return ErrStale
+		return errExpiredInQueue
 	}
 	source := Source{Type: "vmalert", VerifiedScrape: true}
 	a := item.vm

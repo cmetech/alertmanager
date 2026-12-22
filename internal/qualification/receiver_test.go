@@ -626,9 +626,16 @@ func TestSharedReadiness(t *testing.T) {
 
 // OSC-1648: exercise the shared HTTP route with the real wait store.
 func TestFastVMAlert(t *testing.T) {
-	for _, interval := range []time.Duration{5, 10, 15, 30} {
-		step := interval * time.Second
-		t.Run(step.String(), func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		seconds  time.Duration
+		expireAt int
+	}{
+		{"5s", 5, 0}, {"10s", 10, 0}, {"15s", 15, 0}, {"30s", 30, 0},
+		{"restart", 5, 0}, {"receiver-lock", 5, 2}, {"store-lock", 5, 3}, {"handoff", 5, 4},
+	} {
+		step := tc.seconds * time.Second
+		t.Run(tc.name, func(t *testing.T) {
 			s, _, now := fixture(t)
 			token := strings.Repeat("v", 32)
 			var sent []model.Alert
@@ -669,7 +676,7 @@ func TestFastVMAlert(t *testing.T) {
 				require.Equal(t, deadline, rows[0].Deadline)
 				now = now.Add(step)
 			}
-			if interval == 5 {
+			if tc.name == "restart" {
 				now = deadline.Add(-time.Second)
 				s = restart(t, s, now)
 				attach()
@@ -685,16 +692,19 @@ func TestFastVMAlert(t *testing.T) {
 			now = deadline.Add(step)
 			require.NoError(t, s.Advance(now))
 			require.Empty(t, s.deliveries(t))
-			if interval == 10 {
-				// Advance time after the wait transfers, before ordinary intake.
-				end = now.Add(31 * time.Second)
+			if tc.expireAt != 0 {
+				// Clock reads at arrival, receiver lock, store lock, then handoff.
+				ticks := 0
+				end = now.Add(4 * step)
 				receiver.now = func() time.Time {
-					if len(receiver.ordinary) > 0 {
+					ticks++
+					if ticks >= tc.expireAt {
 						return end
 					}
 					return now
 				}
 				send(end)
+				require.GreaterOrEqual(t, ticks, tc.expireAt)
 				now = end
 				receiver.now = func() time.Time { return now }
 				send(end)

@@ -98,6 +98,7 @@ type Policy struct {
 
 // Row is the native projection for a single logical resource.
 type Row struct {
+	checkpoint    bool // in-memory renewal still awaiting a batch commit
 	Permit        bool
 	RetireAfter   time.Time
 	Expired       bool // Only timer expiry permits a same-start retry.
@@ -335,6 +336,7 @@ func (s *Store) save(tx *bolt.Tx, old, r Row) error {
 			}
 		}
 		if r.State == Pending {
+			r.checkpoint = false
 			s.hot[r.Key] = r
 		} else {
 			delete(s.hot, r.Key)
@@ -389,7 +391,7 @@ func (s *Store) observeAt(e Event, p Policy, now time.Time, clock func() time.Ti
 	// Keep the arrival timestamp for classification. Never turn a firing
 	// into a clear because it waited behind another transaction.
 	if clock != nil && !e.Clear && !e.ValidUntil.After(clock()) {
-		return "", ErrConflict
+		return "", errExpiredInQueue
 	}
 	if state, err := s.renew(e, hash, now, ordinaryRelease); err != nil || state != "" {
 		return state, err
@@ -421,7 +423,7 @@ func (s *Store) observeAt(e Event, p Policy, now time.Time, clock func() time.Ti
 						if err := tx.Bucket(activeIndex).Delete(old.Key.bytes()); err != nil {
 							return err
 						}
-						tx.OnCommit(func() { s.vmBound.Delete(old.Key) })
+						tx.OnCommit(func() { s.vmBound.Delete(old.Key); delete(s.hot, old.Key) })
 						return removeRecord(tx.Bucket(rows), old.Key.bytes())
 					}
 					if !held(old.State) {

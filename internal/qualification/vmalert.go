@@ -189,3 +189,27 @@ func (s *Store) observeVM(tx *bolt.Tx, r *Row, e Event, p Policy, now time.Time,
 	}
 	return nil
 }
+
+// Remember a queued firing's end before acknowledging it. A retry of the
+// same batch after expiry would otherwise look like a source clear.
+func (s *Store) rememberExpired(key Key, a VMAlert) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.vmBound.Load(key); !ok {
+		return errExpiredInQueue
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		row, err := s.load(tx, key)
+		if err != nil {
+			return err
+		}
+		if !waiting(row.State) || !row.StartsAt.Equal(a.StartsAt) {
+			return errExpiredInQueue
+		}
+		next := row
+		// Even a delayed, out-of-order firing may retry as a clear.
+		next.Watermark = uint64(a.EndsAt.UnixNano())
+		next.WatermarkHash = [32]byte{}
+		return s.save(tx, row, next)
+	})
+}
