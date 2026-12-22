@@ -201,6 +201,9 @@ func (ends skippedEnds) contains(end time.Time) bool {
 }
 
 func (ends skippedEnds) add(end time.Time) skippedEnds {
+	if ends.contains(end) {
+		return ends
+	}
 	if len(ends) >= 2048 {
 		ends = ends[1:]
 	}
@@ -222,9 +225,6 @@ func (s *Store) rememberExpired(key Key, a VMAlert) error {
 		}
 		if (!waiting(row.State) && !row.Expired) || !row.StartsAt.Equal(a.StartsAt) {
 			return errExpiredInQueue
-		}
-		if row.SkippedEnds.contains(a.EndsAt) {
-			return nil
 		}
 		next := row
 		next.SkippedEnds = row.SkippedEnds.add(a.EndsAt)

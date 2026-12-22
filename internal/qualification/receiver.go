@@ -195,7 +195,15 @@ func (r *Receiver) serve(w http.ResponseWriter, req *http.Request, shared bool) 
 		}
 		err := r.receive(req.Context(), item, now)
 		if shared && errors.Is(err, errExpiredInQueue) {
-			err = r.store.rememberExpired(item.key, item.vm)
+			// Route the retry evidence to the current owner. The store may
+			// have already transferred this start without submitting a raise.
+			old := r.lookup(item.key, now)
+			if old != nil && old.start.Equal(item.vm.StartsAt) && !old.submitted && !old.cleared {
+				old.skipped = old.skipped.add(item.vm.EndsAt)
+				err = nil
+			} else {
+				err = r.store.rememberExpired(item.key, item.vm)
+			}
 		}
 		if err != nil {
 			status = http.StatusServiceUnavailable

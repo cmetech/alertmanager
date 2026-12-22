@@ -739,7 +739,20 @@ func TestFastVMAlert(t *testing.T) {
 					}
 					send(end)
 					now = end
+					// A second queued expiry now belongs to ordinary intake.
+					later := now.Add(4 * step)
+					ticks = 0
+					receiver.now = func() time.Time {
+						ticks++
+						if ticks >= 2 {
+							return later
+						}
+						return now
+					}
+					send(later)
+					now = later
 					receiver.now = func() time.Time { return now }
+					send(later)
 				}
 				send(first)
 				send(end)
