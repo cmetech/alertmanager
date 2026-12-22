@@ -633,6 +633,7 @@ func TestFastVMAlert(t *testing.T) {
 	}{
 		{"5s", 5, 0}, {"10s", 10, 0}, {"15s", 15, 0}, {"30s", 30, 0},
 		{"restart", 5, 0}, {"receiver-lock", 5, 2}, {"store-lock", 5, 3}, {"handoff", 5, 4},
+		{"queued-restart", 5, 2}, {"queued-clear", 5, 3},
 	} {
 		step := tc.seconds * time.Second
 		t.Run(tc.name, func(t *testing.T) {
@@ -705,10 +706,31 @@ func TestFastVMAlert(t *testing.T) {
 				}
 				send(end)
 				require.GreaterOrEqual(t, ticks, tc.expireAt)
-				now = end
+				first := end
+				if strings.HasPrefix(tc.name, "queued-") {
+					now = now.Add(step)
+					end = end.Add(step)
+					ticks = 0
+					send(end)
+					now = end.Add(time.Second)
+					s = restart(t, s, now)
+					attach()
+				} else {
+					now = end
+				}
 				receiver.now = func() time.Time { return now }
+				send(first)
 				send(end)
 				require.Empty(t, sent)
+				if strings.HasPrefix(tc.name, "queued-") {
+					require.Len(t, s.rows(t), 1)
+					if tc.name == "queued-clear" {
+						send(now)
+						require.Empty(t, s.rows(t))
+						require.Empty(t, sent)
+						return
+					}
+				}
 			}
 			send(now.Add(4 * step))
 			require.Len(t, sent, 1)

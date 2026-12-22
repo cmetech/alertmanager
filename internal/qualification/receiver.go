@@ -273,7 +273,7 @@ func (r *Receiver) submitKnown(ctx context.Context, item sample, old *ordinarySt
 		// submit it as a clear or let a retry close an unraised occurrence.
 		if !end.After(r.now()) {
 			if !old.submitted {
-				old.skippedEnd = end
+				old.skipped = old.skipped.add(end)
 			}
 			return nil
 		}
@@ -285,9 +285,10 @@ func (r *Receiver) submitKnown(ctx context.Context, item sample, old *ordinarySt
 			return err
 		}
 		old.submitted = true
+		old.skipped = nil
 		return nil
 	}
-	if !old.submitted && end.Equal(old.skippedEnd) {
+	if !old.submitted && old.skipped.contains(end) {
 		return nil
 	}
 	if err := r.submit(ctx, item.alert); err != nil {

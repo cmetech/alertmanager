@@ -113,6 +113,7 @@ type Row struct {
 	Hash          [32]byte
 	Watermark     uint64
 	WatermarkHash [32]byte
+	SkippedEnds   skippedEnds `json:",omitempty"`
 }
 
 // Remaining returns the bounded countdown at the supplied server time.
@@ -314,6 +315,7 @@ func (s *Store) save(tx *bolt.Tx, old, r Row) error {
 		}
 	}
 	if r.State == Discarded {
+		r.SkippedEnds = nil
 		r.Permit = false
 		r.Payload = nil
 		r.Policy = Policy{}

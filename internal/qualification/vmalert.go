@@ -6,6 +6,7 @@ package qualification
 import (
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -115,7 +116,7 @@ func (s *Store) observeVM(tx *bolt.Tx, r *Row, e Event, p Policy, now time.Time,
 	// For an accepted occurrence the direct sender must never retry an
 	// expired raise. A real clear can coincide with any earlier lease end.
 	// Dropping it on timestamp equality would strand the accepted episode.
-	if r.State != Accepted && e.Clear && (e.ValidUntil.Equal(r.ValidUntil) || uint64(e.ValidUntil.UnixNano()) == r.Watermark) {
+	if r.State != Accepted && e.Clear && (r.SkippedEnds.contains(e.ValidUntil) || e.ValidUntil.Equal(r.ValidUntil) || uint64(e.ValidUntil.UnixNano()) == r.Watermark) {
 		return ErrStale
 	}
 	if r.State == Discarded && r.Expired {
@@ -190,6 +191,22 @@ func (s *Store) observeVM(tx *bolt.Tx, r *Row, e Event, p Policy, now time.Time,
 	return nil
 }
 
+// Keep exact ends, since a real clear may be between two retries. Bound
+// memory even for a misbehaving source. A two-hour wait plus verification
+// at five-second cadence has fewer than 1,500 observations.
+type skippedEnds []int64
+
+func (ends skippedEnds) contains(end time.Time) bool {
+	return slices.Contains(ends, end.UnixNano())
+}
+
+func (ends skippedEnds) add(end time.Time) skippedEnds {
+	if len(ends) >= 2048 {
+		ends = ends[1:]
+	}
+	return append(slices.Clip(ends), end.UnixNano())
+}
+
 // Remember a queued firing's end before acknowledging it. A retry of the
 // same batch after expiry would otherwise look like a source clear.
 func (s *Store) rememberExpired(key Key, a VMAlert) error {
@@ -206,10 +223,11 @@ func (s *Store) rememberExpired(key Key, a VMAlert) error {
 		if !waiting(row.State) || !row.StartsAt.Equal(a.StartsAt) {
 			return errExpiredInQueue
 		}
+		if row.SkippedEnds.contains(a.EndsAt) {
+			return nil
+		}
 		next := row
-		// Even a delayed, out-of-order firing may retry as a clear.
-		next.Watermark = uint64(a.EndsAt.UnixNano())
-		next.WatermarkHash = [32]byte{}
+		next.SkippedEnds = row.SkippedEnds.add(a.EndsAt)
 		return s.save(tx, row, next)
 	})
 }
