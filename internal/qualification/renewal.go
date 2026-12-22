@@ -27,7 +27,7 @@ type mark struct {
 }
 
 // renew runs under the store lock. Only durable transitions use the writer.
-func (s *Store) renew(e Event, hash [32]byte, now time.Time) (State, error) {
+func (s *Store) renew(e Event, hash [32]byte, now time.Time, ordinaryRelease bool) (State, error) {
 	if e.Clear {
 		return "", nil
 	}
@@ -62,7 +62,9 @@ func (s *Store) renew(e Event, hash [32]byte, now time.Time) (State, error) {
 	}
 	switch r.State {
 	case Pending:
-		if r.Permit {
+		// A refresh valid past the deadline could be replayed after restart
+		// and mistaken for a new observation. Persist its sequence first.
+		if r.Permit || (ordinaryRelease && e.ValidUntil.After(r.Deadline) && e.Sequence > r.Sequence) {
 			return "", nil
 		}
 		if now.Before(r.FirstSeen) || !now.Before(r.Deadline) || !now.Before(r.ValidUntil) || e.Critical && r.FirstSeen.Add(time.Duration(r.Policy.CriticalSeconds)*time.Second).Before(r.Deadline) {

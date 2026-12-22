@@ -391,7 +391,7 @@ func (s *Store) observeAt(e Event, p Policy, now time.Time, clock func() time.Ti
 	if clock != nil && !e.Clear && !e.ValidUntil.After(clock()) {
 		return "", ErrConflict
 	}
-	if state, err := s.renew(e, hash, now); err != nil || state != "" {
+	if state, err := s.renew(e, hash, now, ordinaryRelease); err != nil || state != "" {
 		return state, err
 	}
 	var result State

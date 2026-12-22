@@ -459,23 +459,28 @@ func TestSharedNotifier(t *testing.T) {
 	require.Equal(t, 400, send(other, other))
 	require.Empty(t, sent)
 	require.Empty(t, s.rows(t))
-	for _, reverse := range []bool{false, true} {
+	for i, validity := range []time.Duration{20, 29, 30, 31} {
 		short := item("infra", "vmalert")
 		short.Labels["instance"] = model.LabelValue(now.Format(time.RFC3339Nano))
 		other.EndsAt = now.Add(2 * time.Second)
-		short.EndsAt = now.Add(20 * time.Second)
+		short.EndsAt = now.Add(validity * time.Second)
 		batch := []model.Alert{short, other}
-		if reverse {
+		if i%2 != 0 {
 			batch[0], batch[1] = batch[1], batch[0]
 		}
-		require.Equal(t, 503, send(batch...))
+		require.Equal(t, 200, send(batch...))
 		require.Len(t, sent, 1)
 		require.True(t, sent[0].EndsAt.After(now))
-		require.Empty(t, s.rows(t))
-		now = now.Add(21 * time.Second)
+		require.Len(t, s.rows(t), 1)
+		now = short.EndsAt.Add(time.Second)
 		require.Equal(t, 200, send(batch...))
 		require.Len(t, sent, 2)
 		require.True(t, sent[1].EndsAt.Equal(other.EndsAt))
+		// A replay at the original end cannot clear the wait.
+		require.Len(t, s.rows(t), 1)
+		short.EndsAt = now
+		require.Equal(t, 200, send(short))
+		require.Empty(t, s.rows(t))
 
 		sent = nil
 	}
@@ -499,7 +504,7 @@ func TestSharedNotifier(t *testing.T) {
 	require.NoError(t, r.Publish(2, TypeSettings{}, []config.PersistenceRule{}))
 	shortRetry := held
 	shortRetry.EndsAt = now.Add(10 * time.Second)
-	require.Equal(t, 503, send(shortRetry))
+	require.Equal(t, 200, send(shortRetry))
 	require.Len(t, sent, 3)
 	require.Len(t, s.rows(t), 1)
 	r.capacity = 0
@@ -617,4 +622,92 @@ func TestSharedReadiness(t *testing.T) {
 	owner.receiver.policy.Store(nil)
 	require.Equal(t, 503, probe(ctx, shared, token, "[]", "shared-v1"))
 	require.Empty(t, s.rows(t))
+}
+
+// OSC-1648: exercise the shared HTTP route with the real wait store.
+func TestFastVMAlert(t *testing.T) {
+	for _, interval := range []time.Duration{5, 10, 15, 30} {
+		step := interval * time.Second
+		t.Run(step.String(), func(t *testing.T) {
+			s, _, now := fixture(t)
+			token := strings.Repeat("v", 32)
+			var sent []model.Alert
+			var handler http.Handler
+			var receiver *Receiver
+			attach := func() {
+				r, err := NewReceiver(s, "site", "producer", "infra", token, func(_ context.Context, a model.Alert) error {
+					sent = append(sent, a)
+					return nil
+				})
+				require.NoError(t, err)
+				r.now = func() time.Time { return now }
+				rules := scopeSelection().Rules
+				rules[0].DurationSeconds = 240
+				require.NoError(t, r.Publish(1, TypeSettings{Included: []string{"vmalert"}}, rules))
+				handler = (&ManagedReceiver{receiver: r}).SharedNotifier()
+				receiver = r
+			}
+			attach()
+			now = now.Add(time.Second)
+			start := now
+			send := func(end time.Time) {
+				raw, err := json.Marshal([]model.Alert{{Labels: model.LabelSet{"type": "vmalert", "alertgroup": "infra", "alertname": "cpu"}, StartsAt: start, EndsAt: end}})
+				require.NoError(t, err)
+				req := httptest.NewRequest("POST", "https://vm/api/v2/alerts", bytes.NewReader(raw))
+				req.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				require.Equal(t, 200, w.Code)
+			}
+			deadline := start.Add(240 * time.Second)
+			var end time.Time
+			for now.Before(deadline) {
+				end = now.Add(4 * step)
+				send(end)
+				rows := s.rows(t)
+				require.Len(t, rows, 1)
+				require.Equal(t, deadline, rows[0].Deadline)
+				now = now.Add(step)
+			}
+			if interval == 5 {
+				now = deadline.Add(-time.Second)
+				s = restart(t, s, now)
+				attach()
+				now = deadline.Add(time.Second)
+				send(end)
+				rows := s.rows(t)
+				require.Len(t, rows, 1)
+				require.Equal(t, Verifying, rows[0].State)
+			} else {
+				send(now.Add(4 * step))
+			}
+			require.Empty(t, sent)
+			now = deadline.Add(step)
+			require.NoError(t, s.Advance(now))
+			require.Empty(t, s.deliveries(t))
+			if interval == 10 {
+				// Advance time after the wait transfers, before ordinary intake.
+				end = now.Add(31 * time.Second)
+				receiver.now = func() time.Time {
+					if len(receiver.ordinary) > 0 {
+						return end
+					}
+					return now
+				}
+				send(end)
+				now = end
+				receiver.now = func() time.Time { return now }
+				send(end)
+				require.Empty(t, sent)
+			}
+			send(now.Add(4 * step))
+			require.Len(t, sent, 1)
+			require.True(t, sent[0].EndsAt.After(now))
+			require.Empty(t, s.rows(t))
+			now = now.Add(time.Second)
+			send(now)
+			require.Len(t, sent, 2)
+			require.True(t, sent[1].EndsAt.Equal(now))
+		})
+	}
 }

@@ -260,11 +260,26 @@ func (r *Receiver) receive(ctx context.Context, item sample, now time.Time) erro
 func (r *Receiver) submitKnown(ctx context.Context, item sample, old *ordinaryStart, now time.Time) error {
 	end := item.vm.EndsAt
 	if end.After(now) {
+		// The wait may have transferred while the sample expired. Never
+		// submit it as a clear or let a retry close an unraised occurrence.
+		if !end.After(r.now()) {
+			if !old.submitted {
+				old.skippedEnd = end
+			}
+			return nil
+		}
 		if until := end.Add(admissionGrace); until.After(old.until) {
 			old.until = until
 			heap.Fix(&r.expiry, old.index)
 		}
-		return r.submit(ctx, item.alert)
+		if err := r.submit(ctx, item.alert); err != nil {
+			return err
+		}
+		old.submitted = true
+		return nil
+	}
+	if !old.submitted && end.Equal(old.skippedEnd) {
+		return nil
 	}
 	if err := r.submit(ctx, item.alert); err != nil {
 		return err

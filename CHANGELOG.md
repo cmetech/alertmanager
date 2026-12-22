@@ -1,3 +1,7 @@
+## Unreleased — Fast VMAlert checks reach persistence (OSC-1648)
+
+- Fixed an HTTP 503 response that prevented alarms evaluated every five seconds from entering a wait. The shared notifier now accepts fresh short-lived updates and remembers overlapping refreshes across restarts.
+
 ## Unreleased — An escalated alert closes when its source clears it (OSC-1403)
 
 - Fixed: an escalation reaches the receiver itself and moves the alert to the notification group of its new
