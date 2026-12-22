@@ -633,7 +633,7 @@ func TestFastVMAlert(t *testing.T) {
 	}{
 		{"5s", 5, 0}, {"10s", 10, 0}, {"15s", 15, 0}, {"30s", 30, 0},
 		{"restart", 5, 0}, {"receiver-lock", 5, 2}, {"store-lock", 5, 3}, {"handoff", 5, 4},
-		{"queued-restart", 5, 2}, {"queued-clear", 5, 3},
+		{"queued-restart", 5, 2}, {"queued-clear", 5, 3}, {"timer", 5, 2}, {"transfer", 5, 3},
 	} {
 		step := tc.seconds * time.Second
 		t.Run(tc.name, func(t *testing.T) {
@@ -719,6 +719,28 @@ func TestFastVMAlert(t *testing.T) {
 					now = end
 				}
 				receiver.now = func() time.Time { return now }
+				if tc.name == "timer" {
+					now = deadline.Add(refreshWindow + time.Second)
+					require.NoError(t, s.Advance(now))
+					send(first)
+					send(now.Add(4 * step))
+					require.Len(t, s.rows(t), 1)
+					send(first)
+					require.Len(t, s.rows(t), 1)
+					now = now.Add(240*time.Second + step)
+				}
+				if tc.name == "transfer" {
+					end = now.Add(4 * step)
+					receiver.now = func() time.Time {
+						if len(receiver.ordinary) > 0 {
+							return end
+						}
+						return now
+					}
+					send(end)
+					now = end
+					receiver.now = func() time.Time { return now }
+				}
 				send(first)
 				send(end)
 				require.Empty(t, sent)

@@ -29,10 +29,10 @@ type VMAlert struct {
 // original policy for a bound occurrence and the current policy on a new start.
 // The lease end orders refreshes. It is not evidence of a future firing.
 func (s *Store) ObserveVMAlert(key Key, source Source, a VMAlert, p Policy, now time.Time) (State, error) {
-	return s.observeVMAlertAt(key, source, a, p, now, nil, false)
+	return s.observeVMAlertAt(key, source, a, p, now, nil, nil)
 }
 
-func (s *Store) observeVMAlertAt(key Key, source Source, a VMAlert, p Policy, now time.Time, clock func() time.Time, ordinaryRelease bool) (State, error) {
+func (s *Store) observeVMAlertAt(key Key, source Source, a VMAlert, p Policy, now time.Time, clock func() time.Time, handoff *skippedEnds) (State, error) {
 	if !source.VerifiedScrape || source.Type != "vmalert" {
 		return Immediate, nil
 	}
@@ -55,7 +55,7 @@ func (s *Store) observeVMAlertAt(key Key, source Source, a VMAlert, p Policy, no
 		e.Sequence = math.MaxUint64
 	}
 
-	return s.observeAt(e, p, now, clock, ordinaryRelease)
+	return s.observeAt(e, p, now, clock, handoff)
 }
 
 // A zero hint means active. Terminal hints protect only their own and older
@@ -220,7 +220,7 @@ func (s *Store) rememberExpired(key Key, a VMAlert) error {
 		if err != nil {
 			return err
 		}
-		if !waiting(row.State) || !row.StartsAt.Equal(a.StartsAt) {
+		if (!waiting(row.State) && !row.Expired) || !row.StartsAt.Equal(a.StartsAt) {
 			return errExpiredInQueue
 		}
 		if row.SkippedEnds.contains(a.EndsAt) {

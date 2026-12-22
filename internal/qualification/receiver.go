@@ -244,7 +244,8 @@ func (r *Receiver) receive(ctx context.Context, item sample, now time.Time) erro
 	if current.enabled && (a.StartsAt.After(current.since) || bound && (hint.(time.Time).IsZero() || a.StartsAt.Equal(hint.(time.Time)))) {
 		p = current.rules.Select(source, item.alert.Labels)
 	}
-	state, err := r.store.observeVMAlertAt(item.key, source, a, p, now, r.now, true)
+	var skipped skippedEnds
+	state, err := r.store.observeVMAlertAt(item.key, source, a, p, now, r.now, &skipped)
 	if errors.Is(err, ErrStale) {
 		return nil
 	}
@@ -256,7 +257,9 @@ func (r *Receiver) receive(ctx context.Context, item sample, now time.Time) erro
 		if full {
 			return ErrCapacity
 		}
-		return r.submitKnown(ctx, item, r.remember(item.key, a.StartsAt, a.EndsAt, now), now)
+		entry := r.remember(item.key, a.StartsAt, a.EndsAt, now)
+		entry.skipped = skipped
+		return r.submitKnown(ctx, item, entry, now)
 	case Accepted, Qualified:
 		return ErrConflict
 	}

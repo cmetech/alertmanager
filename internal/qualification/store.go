@@ -314,8 +314,15 @@ func (s *Store) save(tx *bolt.Tx, old, r Row) error {
 			return err
 		}
 	}
+	// Queue evidence belongs to the occurrence across timer expiry and
+	// re-admission. A real clear or a new start ends its lifetime.
+	if r.Occurrence == old.Occurrence && len(r.SkippedEnds) == 0 {
+		r.SkippedEnds = old.SkippedEnds
+	}
 	if r.State == Discarded {
-		r.SkippedEnds = nil
+		if !r.Expired {
+			r.SkippedEnds = nil
+		}
 		r.Permit = false
 		r.Payload = nil
 		r.Policy = Policy{}
@@ -367,10 +374,11 @@ func enqueue(tx *bolt.Tx, r *Row, now time.Time, audit *Release) error {
 // Unverified with ErrConflict means contradictory evidence was fenced durably.
 // Use a pinned Owner for all subsequent events. A new policy is for first admission only.
 func (s *Store) Observe(e Event, p Policy, now time.Time) (State, error) {
-	return s.observeAt(e, p, now, nil, false)
+	return s.observeAt(e, p, now, nil, nil)
 }
 
-func (s *Store) observeAt(e Event, p Policy, now time.Time, clock func() time.Time, ordinaryRelease bool) (State, error) {
+func (s *Store) observeAt(e Event, p Policy, now time.Time, clock func() time.Time, handoff *skippedEnds) (State, error) {
+	ordinaryRelease := handoff != nil
 	if p.Owner == Immediate || p.Owner == "" && (!p.Types.Allows(e.Source) || p.Seconds == 0 || e.Critical && p.CriticalSeconds == 0) {
 		return Immediate, nil
 	}
@@ -414,7 +422,10 @@ func (s *Store) observeAt(e Event, p Policy, now time.Time, clock func() time.Ti
 					}
 					result = Immediate
 					if e.Occurrence == old.Occurrence {
-						// An expired wait has transferred to ordinary ownership.
+						// Transfer retry evidence with ownership before removing the row.
+						if handoff != nil {
+							*handoff = old.SkippedEnds
+						}
 						if held(old.State) {
 							expired := old
 							expired.State = Discarded
