@@ -84,11 +84,14 @@ type Alerts struct {
 // StateObserver observes successful provider mutations under the provider mutex.
 // Implementations must do bounded, nonblocking work and perform no I/O.
 type StateObserver interface {
-	Upserted(*alert.Alert)
+	// Upserted reports a stored alert. Restored is true for an alert that was
+	// loaded again and is not a new arrival (see provider.WithRestored).
+	Upserted(a *alert.Alert, restored bool)
 	Deleted(*alert.Alert)
 }
 
-// SetStateObserver installs the observer before ingestion begins.
+// SetStateObserver installs the observer; nil removes it. An observer that is
+// installed after ingestion began sees only later mutations.
 func (a *Alerts) SetStateObserver(observer StateObserver) {
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
@@ -659,7 +662,7 @@ func (a *Alerts) storeLocked(ctx context.Context, messages *[]*provider.Alert, a
 	}
 	a.callback.PostStore(alrt, existing)
 	if a.observer != nil {
-		a.observer.Upserted(alrt)
+		a.observer.Upserted(alrt, provider.IsRestored(ctx))
 	}
 
 	if !existing {

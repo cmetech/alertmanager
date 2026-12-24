@@ -182,6 +182,7 @@ func TestAppQualificationEnrollment(t *testing.T) {
 		},
 		func(o *Options) { o.PersistenceKey = bytes.Repeat([]byte("l"), 32) },
 		func(o *Options) { o.InhibitionKey = c.ReadKey },
+		func(o *Options) { o.ArrivalsKey = c.ReadKey },
 		func(o *Options) {
 			o.InhibitionObservations = true
 			o.InhibitionObservationURL = "https://example.invalid"
