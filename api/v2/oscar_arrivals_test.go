@@ -181,15 +181,34 @@ func TestArrivalsTextLimitsAC3(t *testing.T) {
 		}
 	}
 
-	last = readArrivals(t, h, last)
-	for i := range 8 {
-		require.NoError(t, store.Put(t.Context(), sizedAlert("full"+strconv.Itoa(i), page)))
+	// Seven full pages and two alerts are 32 MiB, or one byte more.
+	for extra := range 2 {
+		last = readArrivals(t, h, last)
+		dropped := last.Dropped
+		for i := range 7 {
+			require.NoError(t, store.Put(t.Context(), sizedAlert("full"+strconv.Itoa(i), page)))
+		}
+		require.NoError(t, store.Put(t.Context(), sizedAlert("nearly", page-1000+extra)))
+		require.NoError(t, store.Put(t.Context(), sizedAlert("last", 1000)))
+		held := 0
+		for more := true; more; more = last.More {
+			last = readArrivals(t, h, last)
+			require.Equal(t, extra == 1 && held == 0, last.Gap)
+			held += len(last.Alerts)
+		}
+		require.Equal(t, 9-extra, held)
+		require.EqualValues(t, extra, last.Dropped-dropped)
 	}
-	require.Zero(t, readArrivals(t, h, last).Dropped, "32 MiB fit")
-	require.NoError(t, store.Put(t.Context(), arrivingAlert("one more")))
+
+	// One alert above both limits pushes out the others and arrives complete.
+	last = readArrivals(t, h, last)
+	require.NoError(t, store.Put(t.Context(), sizedAlert("small", 1000)))
+	huge := sizedAlert("huge", 8*page+1)
+	require.NoError(t, store.Put(t.Context(), huge))
 	last = readArrivals(t, h, last)
 	require.True(t, last.Gap)
-	require.EqualValues(t, 1, last.Dropped)
+	require.Len(t, last.Alerts, 1)
+	require.True(t, huge.Annotations.Equal(last.Alerts[0].Annotations))
 }
 
 type stuckWriter struct {

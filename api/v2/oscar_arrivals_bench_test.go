@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,17 +56,27 @@ func benchStore(b *testing.B) *mem.Alerts {
 	return p
 }
 
-// pageCounter counts the alerts of an answer and drops it.
-type pageCounter struct{ alerts int }
+// pageReader keeps what a reader needs to confirm and drops the alerts.
+type pageReader struct {
+	next   oscarstate.Cursor
+	gap    bool
+	alerts int
+}
 
-func (*pageCounter) Header() http.Header { return http.Header{} }
-func (*pageCounter) WriteHeader(int)     {}
-func (w *pageCounter) Write(b []byte) (int, error) {
-	w.alerts += bytes.Count(b, []byte(`"sequence":`))
-	return len(b), nil
+func (*pageReader) Header() http.Header { return http.Header{} }
+func (*pageReader) WriteHeader(int)     {}
+func (w *pageReader) Write(b []byte) (int, error) {
+	w.alerts = bytes.Count(b, []byte(`"sequence":`))
+	_, err := fmt.Sscanf(string(b[:100]), `{"epoch":%q,"next":%d,"gap":%t`, &w.next.Epoch, &w.next.Sequence, &w.gap)
+	return len(b), err
 }
 
 func reportSpread(b *testing.B, took []time.Duration) {
+	var sum time.Duration
+	for _, d := range took {
+		sum += d
+	}
+	b.ReportMetric(float64(sum)/float64(len(took)), "avg-ns")
 	slices.Sort(took)
 	b.ReportMetric(float64(took[len(took)/2]), "p50-ns")
 	b.ReportMetric(float64(took[len(took)*99/100]), "p99-ns")
@@ -91,6 +102,7 @@ func BenchmarkArrivalsPut(b *testing.B) {
 			p := benchStore(b)
 			feed := oscarstate.NewBoundedFeed(arrivalsHeld, arrivalsHeldText)
 			var stored, pages uint64
+			var confirmed atomic.Uint64
 			if tc.on {
 				p.SetStateObserver(arrivalsObserver{feed})
 				for range arrivalsHeld {
@@ -105,23 +117,25 @@ func BenchmarkArrivalsPut(b *testing.B) {
 					return
 				}
 				// The reader asks through the route without a pause. Every page is
-				// full: it confirms when another full page waits behind it and
-				// otherwise asks for the same page again.
+				// full: it confirms the position of the answer when another full page
+				// waits behind it and otherwise asks for the same page again.
 				h := &arrivals{store: p, key: []byte(arrivalsTestKey), feed: feed, last: time.Now(), timer: time.NewTimer(time.Hour)}
-				for next := (oscarstate.Cursor{Epoch: feed.Cursor().Epoch}); ; pages++ {
+				for at := (oscarstate.Cursor{Epoch: feed.Cursor().Epoch}); ; {
 					select {
 					case <-stop:
 						return
 					default:
 					}
-					var w pageCounter
-					h.ServeHTTP(&w, arrivalsRequest(next.Epoch, next.Sequence))
-					if w.alerts != arrivalsPage {
-						b.Errorf("a page of %d alerts", w.alerts)
+					var w pageReader
+					h.ServeHTTP(&w, arrivalsRequest(at.Epoch, at.Sequence))
+					if w.alerts != arrivalsPage || w.gap {
+						b.Errorf("a page of %d alerts, gap %t", w.alerts, w.gap)
 						return
 					}
-					if feed.Cursor().Sequence-next.Sequence >= 2*arrivalsPage {
-						next.Sequence += arrivalsPage
+					pages++
+					if feed.Cursor().Sequence-w.next.Sequence >= arrivalsPage {
+						at = w.next
+						confirmed.Store(at.Sequence)
 					}
 				}
 			}()
@@ -131,6 +145,11 @@ func BenchmarkArrivalsPut(b *testing.B) {
 			for b.Loop() {
 				next := *a
 				next.UpdatedAt = time.Now()
+				// Outside the measured time: the reader must not fall behind, or
+				// its answers would have gaps and confirm nothing.
+				for tc.read && feed.Cursor().Sequence-confirmed.Load() > arrivalsHeld-arrivalsPage && !b.Failed() {
+					time.Sleep(10 * time.Microsecond)
+				}
 				start := time.Now()
 				if err := p.Put(b.Context(), &next); err != nil {
 					b.Fatal(err)
@@ -148,6 +167,7 @@ func BenchmarkArrivalsPut(b *testing.B) {
 			}
 			reportSpread(b, took)
 			b.ReportMetric(float64(stored)/b.Elapsed().Seconds(), "alerts/s")
+			b.ReportMetric(float64(confirmed.Load())/arrivalsPage, "confirmed-pages")
 			b.ReportMetric(float64(pages), "full-pages")
 		})
 	}
