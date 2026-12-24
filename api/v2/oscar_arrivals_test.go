@@ -121,7 +121,75 @@ func TestArrivalsNormalAndManagedAC1(t *testing.T) {
 	last = readArrivals(t, h, last)
 	require.Len(t, last.Alerts, 1)
 	require.Equal(t, managed.Labels, last.Alerts[0].Labels)
+	require.NoError(t, store.ApplyManaged(t.Context(), "episode", nil, provider.ManagedStamp{Generation: 2}, func() error { return nil }))
+	last = readArrivals(t, h, last)
+	require.Len(t, last.Alerts, 1)
+	require.Equal(t, managed.Fingerprint().String(), last.Alerts[0].Fingerprint)
+	require.False(t, last.Alerts[0].EndsAt.After(time.Now()), "the end of a managed alert")
+
+	require.NoError(t, store.Put(provider.WithRestored(t.Context()), arrivingAlert("again")))
+	last = readArrivals(t, h, last)
+	require.Len(t, last.Alerts, 1)
+	require.True(t, last.Alerts[0].Restored)
 	require.Empty(t, readArrivals(t, h, last).Alerts)
+}
+
+func sizedAlert(name string, text int) *alert.Alert {
+	a := arrivingAlert(name)
+	rest := text - len(a.GeneratorURL)
+	for _, set := range []model.LabelSet{a.Labels, a.Annotations} {
+		for k, v := range set {
+			rest -= len(k) + len(v)
+		}
+	}
+	a.Annotations["summary"] += model.LabelValue(strings.Repeat("x", rest))
+	return a
+}
+
+// OSC-1761 AC-3: the real limits, 4 MiB for an answer and 32 MiB for the list.
+func TestArrivalsTextLimitsAC3(t *testing.T) {
+	t.Parallel()
+	const page = 4 << 20
+	store, h := arrivalsFixture(t)
+	last := readArrivals(t, h, arrivalsAnswer{})
+	for name, tc := range map[string]struct {
+		text  []int
+		pages []int
+	}{
+		"below":       {[]int{1000, page - 1001}, []int{2}},
+		"at":          {[]int{1000, page - 1000}, []int{2}},
+		"above":       {[]int{1000, page - 999}, []int{1, 1}},
+		"large alone": {[]int{1000, page + 1, 1000}, []int{1, 1, 1}},
+	} {
+		var sent, got []*alert.Alert
+		for i, n := range tc.text {
+			sent = append(sent, sizedAlert(name+strconv.Itoa(i), n))
+			require.NoError(t, store.Put(t.Context(), sent[i]))
+		}
+		for i, want := range tc.pages {
+			last = readArrivals(t, h, last)
+			require.False(t, last.Gap, name)
+			require.Len(t, last.Alerts, want, name)
+			require.Equal(t, i < len(tc.pages)-1, last.More, name)
+			for _, a := range last.Alerts {
+				got = append(got, &alert.Alert{Alert: model.Alert{Labels: a.Labels, Annotations: a.Annotations}})
+			}
+		}
+		for i := range sent {
+			require.True(t, sent[i].Labels.Equal(got[i].Labels), name)
+			require.True(t, sent[i].Annotations.Equal(got[i].Annotations), "%s: complete", name)
+		}
+	}
+
+	last = readArrivals(t, h, last)
+	for i := range 8 {
+		require.NoError(t, store.Put(t.Context(), sizedAlert("full"+strconv.Itoa(i), page)))
+	}
+	require.Zero(t, readArrivals(t, h, last).Dropped, "32 MiB fit")
+	require.NoError(t, store.Put(t.Context(), arrivingAlert("one more")))
+	last = readArrivals(t, h, last)
+	require.True(t, last.Gap)
+	require.EqualValues(t, 1, last.Dropped)
 }
 
 type stuckWriter struct {
@@ -187,17 +255,24 @@ func TestArrivalsOffAC4(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		store, h := arrivalsFixture(t)
-		for name, change := range map[string]func(*http.Request){
-			"no key":       func(r *http.Request) { r.Header.Del(oscarArrivalsHeader) },
-			"wrong key":    func(r *http.Request) { r.Header.Set(oscarArrivalsHeader, strings.Repeat("x", 32)) },
-			"POST":         func(r *http.Request) { r.Method = http.MethodPost },
-			"bad position": func(r *http.Request) { r.URL.RawQuery = "after=-1" },
+		query := func(q string) func(*http.Request) { return func(r *http.Request) { r.URL.RawQuery = q } }
+		for name, tc := range map[string]struct {
+			code   int
+			change func(*http.Request)
+		}{
+			"no key":            {403, func(r *http.Request) { r.Header.Del(oscarArrivalsHeader) }},
+			"wrong key":         {403, func(r *http.Request) { r.Header.Set(oscarArrivalsHeader, strings.Repeat("x", 32)) }},
+			"POST":              {405, func(r *http.Request) { r.Method = http.MethodPost }},
+			"negative position": {400, query("after=-1")},
+			"empty position":    {400, query("after=")},
+			"broken encoding":   {400, query("after=%zz")},
+			"position too high": {400, query("after=18446744073709551616")},
 		} {
 			r := arrivalsRequest("", 0)
-			change(r)
+			tc.change(r)
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
-			require.Contains(t, []int{403, 405, 400}, w.Code, name)
+			require.Equal(t, tc.code, w.Code, name)
 			require.False(t, store.observed.Load(), name)
 		}
 		require.NoError(t, store.Put(t.Context(), arrivingAlert("before")))
@@ -234,4 +309,24 @@ func TestArrivalsLateTimerKeepsRenewedList(t *testing.T) {
 	h.(*arrivals).expire()
 	require.True(t, store.observed.Load())
 	require.Equal(t, first.Epoch, readArrivals(t, h, first).Epoch)
+}
+
+// A read after 60 seconds gets a new list, also when the timer is late.
+func TestArrivalsLateTimerCannotRenewExpiredList(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		store, h := arrivalsFixture(t)
+		first := readArrivals(t, h, arrivalsAnswer{})
+		require.NoError(t, store.Put(t.Context(), arrivingAlert("old")))
+		l := h.(*arrivals)
+		l.timer.Stop()
+		time.Sleep(arrivalsIdle)
+		second := readArrivals(t, h, first)
+		require.True(t, second.Gap)
+		require.NotEqual(t, first.Epoch, second.Epoch)
+		require.Empty(t, second.Alerts)
+		l.expire()
+		require.NoError(t, store.Put(t.Context(), arrivingAlert("new")))
+		require.Len(t, readArrivals(t, h, second).Alerts, 1)
+	})
 }

@@ -22,7 +22,7 @@ flag the route does not exist. An older image refuses the flag.
 
 - The key is the protection, because the OSCAR proxy passes requests to this server. It is checked before anything else:
   403 means a wrong or missing key, and the request does not turn the list on.
-- 404: no key is configured, or the image is older. 400: `after` is not a whole number.
+- 404: no key is configured, or the image is older. 400: the parameters cannot be read, or `after` is not a whole number.
 - The route has no part in the limit for concurrent GET requests.
 
 ## Positions
@@ -38,7 +38,7 @@ Every list has a random `epoch`. Its alerts are numbered 1, 2, 3 and so on. Nati
 
 - `next` is the position of the last alert in the answer. Without alerts it is the position where the answer starts. The reader sends `epoch` and `next` of the last answer whose alerts it has published.
 - A repeated request with the same `after` gives the same alerts again. An answer that got lost costs nothing.
-- An answer ends after 1,000 alerts, or before the alert that would take it above 4 MiB of text. **Exception:** a single alert with more than 4 MiB of text is sent complete and alone in its answer. Text means the bytes of all label names, label values, annotation names, annotation values and the generator URL, before JSON encoding.
+- An answer ends after 500 alerts, or before the alert that would take it above 4 MiB of text. **Exception:** a single alert with more than 4 MiB of text is sent complete and alone in its answer. Text means the bytes of all label names, label values, annotation names, annotation values and the generator URL, before JSON encoding.
 - `more` is true when others wait; ask again at once. Every answer brings the position forward by at least one while alerts wait.
 - There is one reader, with one request at a time.
 - `dropped` is how many unconfirmed alerts were pushed out since this list began.
@@ -52,7 +52,8 @@ Every list has a random `epoch`. Its alerts are numbered 1, 2, 3 and so on. Nati
 - `restored` marks an alert that was loaded again, for example after a restart, or got its first start time back. Publish
   it only when it differs from the last published state.
 - Repeats of an open alert are in the list like any other alert, also after a restart.
-- `timeout` is true when the sender gave no end time. `endsAt` is then the time at which the alert would be closed. An end
+- `timeout` is true when the sender gave no end time. When `restored` is true, `timeout` can be false
+  although the sender gave none, because the saved state does not hold it; then keep the last known value. `endsAt` is then the time at which the alert would be closed. An end
   by timeout makes no entry. The removal of ended alerts from memory makes none either.
 
 ## For maintainers

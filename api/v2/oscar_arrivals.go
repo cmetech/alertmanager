@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync"
 	"time"
@@ -40,7 +41,7 @@ const (
 	arrivalsIdle        = time.Minute
 	arrivalsHeld        = 10_000
 	arrivalsHeldText    = 32 << 20
-	arrivalsPage        = 1_000
+	arrivalsPage        = 500
 	arrivalsPageText    = 4 << 20
 )
 
@@ -111,14 +112,14 @@ func (l *arrivals) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	query := r.URL.Query()
+	query, err := url.ParseQuery(r.URL.RawQuery)
 	after := oscarstate.Cursor{Epoch: query.Get("epoch")}
-	if raw := query.Get("after"); raw != "" {
-		var err error
-		if after.Sequence, err = strconv.ParseUint(raw, 10, 64); err != nil {
-			http.Error(w, "after must be a whole number", http.StatusBadRequest)
-			return
-		}
+	if err == nil && query.Has("after") {
+		after.Sequence, err = strconv.ParseUint(query.Get("after"), 10, 64)
+	}
+	if err != nil {
+		http.Error(w, "after must be a whole number", http.StatusBadRequest)
+		return
 	}
 	page := l.open().Take(after, arrivalsPage, arrivalsPageText)
 	answer := arrivalsAnswer{Epoch: page.Next.Epoch, Next: page.Next.Sequence, Gap: page.Gap, More: page.More, Dropped: page.Dropped, Alerts: make([]arrival, len(page.Changes))}
@@ -133,14 +134,19 @@ func (l *arrivals) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
-// open returns the list, begins one when there is none, and puts off its end.
+// open returns the list and puts off its end. It begins one when there is none
+// or when the timer is late to end the old one.
 func (l *arrivals) open() *oscarstate.Feed {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	idle := time.Since(l.last)
 	l.last = time.Now()
 	if l.feed != nil {
-		l.timer.Reset(arrivalsIdle)
-		return l.feed
+		if idle < arrivalsIdle {
+			l.timer.Reset(arrivalsIdle)
+			return l.feed
+		}
+		l.timer.Stop()
 	}
 	l.feed = oscarstate.NewBoundedFeed(arrivalsHeld, arrivalsHeldText)
 	l.store.SetStateObserver(arrivalsObserver{l.feed})

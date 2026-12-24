@@ -14,11 +14,12 @@
 package v2
 
 import (
+	"bytes"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,16 @@ func benchStore(b *testing.B) *mem.Alerts {
 	return p
 }
 
+// pageCounter counts the alerts of an answer and drops it.
+type pageCounter struct{ alerts int }
+
+func (*pageCounter) Header() http.Header { return http.Header{} }
+func (*pageCounter) WriteHeader(int)     {}
+func (w *pageCounter) Write(b []byte) (int, error) {
+	w.alerts += bytes.Count(b, []byte(`"sequence":`))
+	return len(b), nil
+}
+
 func reportSpread(b *testing.B, took []time.Duration) {
 	slices.Sort(took)
 	b.ReportMetric(float64(took[len(took)/2]), "p50-ns")
@@ -79,7 +90,7 @@ func BenchmarkArrivalsPut(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			p := benchStore(b)
 			feed := oscarstate.NewBoundedFeed(arrivalsHeld, arrivalsHeldText)
-			var stored atomic.Uint64
+			var stored, pages uint64
 			if tc.on {
 				p.SetStateObserver(arrivalsObserver{feed})
 				for range arrivalsHeld {
@@ -90,12 +101,27 @@ func BenchmarkArrivalsPut(b *testing.B) {
 			stop, stopped := make(chan struct{}), make(chan struct{})
 			go func() {
 				defer close(stopped)
-				for next := (oscarstate.Cursor{}); tc.read; {
+				if !tc.read {
+					return
+				}
+				// The reader asks through the route without a pause. Every page is
+				// full: it confirms when another full page waits behind it and
+				// otherwise asks for the same page again.
+				h := &arrivals{store: p, key: []byte(arrivalsTestKey), feed: feed, last: time.Now(), timer: time.NewTimer(time.Hour)}
+				for next := (oscarstate.Cursor{Epoch: feed.Cursor().Epoch}); ; pages++ {
 					select {
 					case <-stop:
 						return
 					default:
-						next = feed.Take(next, arrivalsPage, arrivalsPageText).Next
+					}
+					var w pageCounter
+					h.ServeHTTP(&w, arrivalsRequest(next.Epoch, next.Sequence))
+					if w.alerts != arrivalsPage {
+						b.Errorf("a page of %d alerts", w.alerts)
+						return
+					}
+					if feed.Cursor().Sequence-next.Sequence >= 2*arrivalsPage {
+						next.Sequence += arrivalsPage
 					}
 				}
 			}()
@@ -110,17 +136,19 @@ func BenchmarkArrivalsPut(b *testing.B) {
 					b.Fatal(err)
 				}
 				took = append(took, time.Since(start))
-				stored.Add(1)
+				stored++
 			}
 			close(stop)
 			<-stopped
-			if tc.on && feed.Cursor().Sequence-before != stored.Load() {
+			if tc.on && feed.Cursor().Sequence-before != stored {
 				b.Fatal("a store made no entry")
 			}
 			if tc.wantDropped && feed.Take(oscarstate.Cursor{}, 1, 1).Dropped == 0 {
 				b.Fatal("the list was not full")
 			}
 			reportSpread(b, took)
+			b.ReportMetric(float64(stored)/b.Elapsed().Seconds(), "alerts/s")
+			b.ReportMetric(float64(pages), "full-pages")
 		})
 	}
 }
@@ -145,32 +173,6 @@ func BenchmarkArrivalsPushOutAll(b *testing.B) {
 		if page := feed.Take(oscarstate.Cursor{}, 2, arrivalsPageText); len(page.Changes) != 1 || page.More {
 			b.Fatal("not everything was pushed out")
 		}
-	}
-	reportSpread(b, took)
-}
-
-// BenchmarkArrivalsTakePage confirms one full page and copies the next. Only the
-// metrics count; ns/op includes filling the list.
-func BenchmarkArrivalsTakePage(b *testing.B) {
-	a := benchAlert(0)
-	feed := oscarstate.NewBoundedFeed(arrivalsHeld, arrivalsHeldText)
-	next := feed.Cursor()
-	fill := func() {
-		for range arrivalsPage {
-			feed.Publish(oscarstate.Change{Alert: a})
-		}
-	}
-	fill()
-	var took []time.Duration
-	for b.Loop() {
-		fill()
-		start := time.Now()
-		page := feed.Take(next, arrivalsPage, arrivalsPageText)
-		took = append(took, time.Since(start))
-		if len(page.Changes) != arrivalsPage || page.Gap || !page.More {
-			b.Fatal("not a full page")
-		}
-		next = page.Next
 	}
 	reportSpread(b, took)
 }

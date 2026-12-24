@@ -198,7 +198,7 @@ func (f *Feed) readRetained(after Cursor, limit int) (Batch, error) {
 	if after.Sequence > f.head.Sequence {
 		return b, ErrFuture
 	}
-	if f.head.Sequence-after.Sequence > uint64(len(f.ring)) {
+	if after.Sequence < f.first {
 		return b, ErrGap
 	}
 	if limit <= 0 {
@@ -228,12 +228,16 @@ type Page struct {
 // the page then starts at the oldest held change and reports a gap.
 // The payloads are shared and must not be modified.
 func (f *Feed) Take(after Cursor, limit, maxText int) Page {
-	// Allocate outside the lock: Publish waits for it.
 	f.mu.Lock()
 	held := f.head.Sequence - f.first
 	f.mu.Unlock()
-	changes := make([]Change, 0, min(uint64(limit), held))
+	// Publish waits for the lock, so take must not allocate. One place is for a
+	// change that arrives now: a page is never empty while changes wait.
+	return f.take(after, make([]Change, 0, min(uint64(limit), held+1)), maxText)
+}
 
+// take fills changes up to its capacity.
+func (f *Feed) take(after Cursor, changes []Change, maxText int) Page {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	gap := after.Epoch != f.head.Epoch || after.Sequence < f.first || after.Sequence > f.head.Sequence
@@ -243,7 +247,7 @@ func (f *Feed) Take(after Cursor, limit, maxText int) Page {
 		}
 	}
 	p := Page{Changes: changes, Next: Cursor{Epoch: f.head.Epoch, Sequence: f.first}, Gap: gap, Dropped: f.dropped}
-	for text := 0; len(p.Changes) < limit && p.Next.Sequence < f.head.Sequence; p.Next.Sequence++ {
+	for text := 0; len(p.Changes) < cap(p.Changes) && p.Next.Sequence < f.head.Sequence; p.Next.Sequence++ {
 		c := f.ring[p.Next.Sequence%uint64(len(f.ring))]
 		if text += c.text; text > maxText && len(p.Changes) > 0 {
 			break

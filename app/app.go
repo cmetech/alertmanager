@@ -376,6 +376,9 @@ func (a *App) setup(dial api.ActionDialer) error {
 		eventRec.SetClusterPeer(peer)
 	}
 
+	if opts.StateObserver != nil && len(opts.ArrivalsKey) > 0 {
+		return errors.New("a state observer excludes the arrival list")
+	}
 	alerts, err := mem.NewAlerts(
 		context.Background(),
 		opts.AlertGCInterval,
@@ -388,9 +391,6 @@ func (a *App) setup(dial api.ActionDialer) error {
 	)
 	if err != nil {
 		return fmt.Errorf("error creating memory provider: %w", err)
-	}
-	if opts.StateObserver != nil && len(opts.ArrivalsKey) > 0 {
-		return errors.New("a state observer excludes the arrival list")
 	}
 	alerts.SetStateObserver(opts.StateObserver)
 	a.onStop("alerts", func() error {

@@ -14,8 +14,10 @@
 package oscarstate
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
@@ -126,4 +128,58 @@ func TestTakeTextLimitsAC3(t *testing.T) {
 			require.Zero(t, f.text)
 		})
 	}
+}
+
+// Read must not give out freed changes.
+func TestReadAfterFreeReportsGap(t *testing.T) {
+	t.Parallel()
+	f := NewBoundedFeed(10, 100)
+	at := func(sequence uint64) Cursor { return Cursor{Epoch: f.Cursor().Epoch, Sequence: sequence} }
+	f.Publish(textChange(60))
+	f.Publish(textChange(60))
+	_, err := f.Read(at(0), 10)
+	require.ErrorIs(t, err, ErrGap)
+	batch, err := f.Read(at(1), 10)
+	require.NoError(t, err)
+	require.Len(t, batch.Changes, 1)
+	require.EqualValues(t, 2, batch.Changes[0].Sequence)
+	f.Take(at(2), 1, 1)
+	_, err = f.Read(at(1), 10)
+	require.ErrorIs(t, err, ErrGap)
+}
+
+// BenchmarkTakeLocked is the time that Publish can wait for one full page: the lock,
+// the confirmation of 500 changes and the copy of the next 500. Filling the list
+// makes no garbage, so that the collector does not run more often than in real use.
+// Only the metrics count; ns/op includes the filling.
+func BenchmarkTakeLocked(b *testing.B) {
+	const page = 500
+	f := NewBoundedFeed(20*page, 32<<20)
+	next, c := f.Cursor(), textChange(1000)
+	c.text = 1000
+	fill := func() {
+		for range page {
+			f.head.Sequence++
+			c.Sequence = f.head.Sequence
+			f.ring[(c.Sequence-1)%uint64(len(f.ring))] = c
+			f.text += c.text
+		}
+	}
+	fill()
+	var took []time.Duration
+	for b.Loop() {
+		fill()
+		changes := make([]Change, 0, page)
+		start := time.Now()
+		p := f.take(next, changes, 4<<20)
+		took = append(took, time.Since(start))
+		if len(p.Changes) != page || p.Gap || !p.More {
+			b.Fatal("not a full page")
+		}
+		next = p.Next
+	}
+	slices.Sort(took)
+	b.ReportMetric(float64(took[len(took)/2]), "p50-ns")
+	b.ReportMetric(float64(took[len(took)*99/100]), "p99-ns")
+	b.ReportMetric(float64(took[len(took)-1]), "max-ns")
 }
