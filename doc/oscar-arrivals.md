@@ -1,7 +1,8 @@
 # OSCAR arrival list
 
 OSCARs of a group copy alerts to each other when they arrive. For that, the OSCAR sync service reads a short list of the
-alerts that this Alertmanager has just accepted. The list is in memory only. It never delays or refuses an alert.
+alerts that this Alertmanager has just accepted. The list is in memory only. It never refuses an alert, and a slow or
+missing reader never holds one up. A read can hold one up only while it copies one page, normally less than 0.1 ms.
 
 The list is not a queue: when it is full, the oldest alert is dropped and counted. There is one reader.
 
@@ -61,4 +62,4 @@ Every list has a random `epoch`. Its alerts are numbered 1, 2, 3 and so on. Nati
 `provider/mem` calls the state observer after each stored alert, inside its lock: `storeLocked` and `applyOrdered`. A new
 way to store an alert must call it too, and a new way to load an alert again must use `provider.WithRestored`. Code:
 `api/v2/oscar_arrivals.go` and `oscarstate/feed.go` (`Take`). Limits for the added time and how they were measured are in the
-plan of OSC-1761; run `go test ./api/v2 ./provider/mem -run xxx -bench "Arrivals|ManagedBatchObserver" -count 5`.
+plan of OSC-1761; run `go test ./oscarstate ./api/v2 ./provider/mem -run xxx -bench "TakeLocked|Arrivals|ManagedBatchObserver" -count 5`.

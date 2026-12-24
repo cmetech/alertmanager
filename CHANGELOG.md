@@ -1,8 +1,8 @@
 ## Unreleased — A list of accepted alerts for the OSCAR sync service (OSC-1761)
 
 - Added: `GET /api/v2/oscar/arrivals` gives the alerts that were just accepted to the OSCAR sync service, before they are
-  grouped. The list is in memory, exists only while it is read, and never delays or refuses an alert. See
-  `doc/oscar-arrivals.md`.
+  grouped. The list is in memory, exists only while it is read, and never refuses an alert. A slow or missing reader
+  does not hold up alerts. See `doc/oscar-arrivals.md`.
 - Added: `--oscar.arrivals-key-file`. Without it nothing changes and the route does not exist.
 - Rollback: the previous image refuses the flag, so remove the flag first.
 

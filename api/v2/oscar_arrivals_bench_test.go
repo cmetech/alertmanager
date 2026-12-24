@@ -132,10 +132,10 @@ func BenchmarkArrivalsPut(b *testing.B) {
 						b.Errorf("a page of %d alerts, gap %t", w.alerts, w.gap)
 						return
 					}
+					confirmed.Store(at.Sequence)
 					pages++
 					if feed.Cursor().Sequence-w.next.Sequence >= arrivalsPage {
 						at = w.next
-						confirmed.Store(at.Sequence)
 					}
 				}
 			}()
