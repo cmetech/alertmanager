@@ -31,8 +31,8 @@ var _ mem.StateObserver = (*Observer)(nil)
 func New(feed *oscarstate.Feed) *Observer { return &Observer{feed: feed} }
 
 // Upserted publishes a successfully stored alert.
-func (o *Observer) Upserted(a *alert.Alert) {
-	o.feed.Publish(oscarstate.Change{Kind: oscarstate.Upsert, Fingerprint: a.Fingerprint(), Alert: a})
+func (o *Observer) Upserted(a *alert.Alert, restored bool) {
+	o.feed.Publish(oscarstate.Change{Kind: oscarstate.Upsert, Fingerprint: a.Fingerprint(), Alert: a, Restored: restored})
 }
 
 // Deleted publishes a provider garbage collection deletion.

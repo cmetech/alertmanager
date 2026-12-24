@@ -19,6 +19,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -388,6 +389,9 @@ func (a *App) setup(dial api.ActionDialer) error {
 	if err != nil {
 		return fmt.Errorf("error creating memory provider: %w", err)
 	}
+	if opts.StateObserver != nil && len(opts.ArrivalsKey) > 0 {
+		return errors.New("a state observer excludes the arrival list")
+	}
 	alerts.SetStateObserver(opts.StateObserver)
 	a.onStop("alerts", func() error {
 		alerts.Close()
@@ -451,6 +455,7 @@ func (a *App) setup(dial api.ActionDialer) error {
 		SilenceMutationKey:         opts.SilenceMutationKey,
 		InhibitionKey:              opts.InhibitionKey,
 		PersistenceKey:             opts.PersistenceKey,
+		ArrivalsKey:                opts.ArrivalsKey,
 		PersistenceDir:             opts.DataDir,
 		ManagedInhibition:          configCoordinator,
 		ActionOwner:                actionOwner,

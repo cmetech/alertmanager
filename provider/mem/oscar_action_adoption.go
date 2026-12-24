@@ -48,5 +48,5 @@ func (a *Alerts) AdoptActionStart(ctx context.Context, current *alert.Alert, sta
 	if stream != nil {
 		targets, sink = a.subscribers(), &messages
 	}
-	a.storeLocked(ctx, sink, &adopted, true)
+	a.storeLocked(provider.WithRestored(ctx), sink, &adopted, true)
 }

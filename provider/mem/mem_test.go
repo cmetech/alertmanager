@@ -572,7 +572,7 @@ type oscarObserver struct {
 	feed               *oscarstate.Feed
 }
 
-func (o *oscarObserver) Upserted(a *alert.Alert) {
+func (o *oscarObserver) Upserted(a *alert.Alert, _ bool) {
 	o.events = append(o.events, "upsert")
 	o.sequence++
 	if o.feed != nil {

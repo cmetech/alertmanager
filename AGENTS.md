@@ -165,3 +165,8 @@ existing coordinator lock and one transactional reloader subscriber. A failed
 HTTP apply can still be active; preserve separate active/durable reporting and
 same-content durability repair without dispatcher rebuilds. Never bypass native
 resolved-target inhibition or infer History/ticket closure from disappearance.
+
+## OSCAR arrival list
+
+When changing how alerts are stored, loaded again or observed (`provider/mem`), read `doc/oscar-arrivals.md`. The sync
+service of an OSCAR group copies exactly the alerts that the state observer sees.
