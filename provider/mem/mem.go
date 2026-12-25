@@ -610,6 +610,11 @@ func (a *Alerts) putLocked(ctx context.Context, messages *[]*provider.Alert, ale
 		// Check that there's an alert existing within the store before
 		// trying to merge.
 		if old, err := a.alerts.Get(fp); err == nil {
+			// Before the webhook order check: an ordered repeat is stored there and never reaches Merge.
+			// A replacing restore must store the journaled end exactly.
+			if ctx.Value(persistenceContext{}) == nil && ctx.Value(persistenceReplace{}) == nil {
+				keepAutoResolveClock(old, alrt)
+			}
 			if alrt.Annotations[alert.WebhookOrder] != "" {
 				if replacement, ignore := alert.OrderedWebhook(&old.Alert, alrt, time.Now()); ignore {
 					continue
@@ -629,7 +634,6 @@ func (a *Alerts) putLocked(ctx context.Context, messages *[]*provider.Alert, ale
 				continue
 			}
 			existing = true
-
 			// Merge alerts if there is an overlap in activity range.
 			if ctx.Value(persistenceReplace{}) == nil && ((alrt.EndsAt.After(old.StartsAt) && alrt.EndsAt.Before(old.EndsAt)) ||
 				(alrt.StartsAt.After(old.StartsAt) && alrt.StartsAt.Before(old.EndsAt))) {
