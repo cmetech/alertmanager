@@ -56,6 +56,8 @@ Every list has a random `epoch`. Its alerts are numbered 1, 2, 3 and so on. Nati
 - `timeout` is true when the sender gave no end time. When `restored` is true, `timeout` can be false
   although the sender gave none, because the saved state does not hold it; then keep the last known value. `endsAt` is then the time at which the alert would be closed. An end
   by timeout makes no entry. The removal of ended alerts from memory makes none either.
+- A webhook message that native ignores because it is older than the stored one (OSC-1807) makes no entry.
+  Annotations that start with `__oscar_` are for this server only; do not publish them.
 
 ## For maintainers
 

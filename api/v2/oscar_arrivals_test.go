@@ -349,3 +349,30 @@ func TestArrivalsLateTimerCannotRenewExpiredList(t *testing.T) {
 		require.Len(t, readArrivals(t, h, second).Alerts, 1)
 	})
 }
+
+// OSC-1807: an older webhook clear is ignored, so the reader must not see an end.
+func TestArrivalsIgnoredWebhookClear(t *testing.T) {
+	t.Parallel()
+	store, h := arrivalsFixture(t)
+	last := readArrivals(t, h, arrivalsAnswer{})
+	now := time.Now()
+	put := func(kind string, at time.Time) {
+		a := arrivingAlert("webhook")
+		a.StartsAt = now.Add(-time.Hour)
+		if kind == "c" {
+			a.EndsAt, a.Timeout = at, false
+		}
+		a.Annotations[alert.WebhookOrder] = model.LabelValue("v1:" + strings.Repeat("a", 64) + ":" + kind + ":" + strconv.FormatInt(at.UnixMicro(), 10))
+		require.NoError(t, store.Put(t.Context(), a))
+	}
+	put("f", now.Add(-time.Minute))
+	last = readArrivals(t, h, last)
+	require.Len(t, last.Alerts, 1)
+	put("c", now.Add(-2*time.Minute))
+	last = readArrivals(t, h, last)
+	require.Empty(t, last.Alerts)
+	put("c", now.Add(-time.Second))
+	last = readArrivals(t, h, last)
+	require.Len(t, last.Alerts, 1)
+	require.False(t, last.Alerts[0].EndsAt.After(time.Now()))
+}
