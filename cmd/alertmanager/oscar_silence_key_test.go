@@ -39,3 +39,29 @@ func TestReadOscarSilenceMutationKey(t *testing.T) {
 		t.Fatalf("key mismatch: %q", got)
 	}
 }
+
+// OSC-1761: a key file that is missing, short or shared stops the start.
+func TestOscarArrivalsKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, key string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	good := write("good", strings.Repeat("a", 32))
+	silence := write("silence", strings.Repeat("s", 32)+"\n")
+	for name, tc := range map[string]struct{ path, want string }{
+		"missing": {filepath.Join(dir, "missing"), "invalid OSCAR arrivals key file"},
+		"short":   {write("short", "short"), "invalid OSCAR arrivals key file"},
+		"shared":  {write("shared", strings.Repeat("s", 32)), "key is also in " + silence},
+		"good":    {good, "/definitely/missing/alertmanager.yml"},
+	} {
+		output, err := exec.Command("go", "run", ".", "--config.file=/definitely/missing/alertmanager.yml",
+			"--oscar.silence-mutation-key-file="+silence, "--oscar.arrivals-key-file="+tc.path).CombinedOutput()
+		if err == nil || !strings.Contains(string(output), tc.want) {
+			t.Errorf("%s: want %q, got %s", name, tc.want, output)
+		}
+	}
+}

@@ -60,6 +60,7 @@ func run() int {
 		oscarInhibitionObservationURL     = kingpin.Flag("oscar.inhibition-observation-url", "Fixed owner-service inhibition observation endpoint.").String()
 		oscarInhibitionObservationKeyFile = kingpin.Flag("oscar.inhibition-observation-key-file", "Dedicated inhibition observation credential file.").String()
 		oscarPersistenceKeyFile           = kingpin.Flag("oscar.persistence-key-file", "Dedicated OSCAR native persistence publisher credential file.").String()
+		oscarArrivalsKeyFile              = kingpin.Flag("oscar.arrivals-key-file", "Dedicated credential file of the OSCAR sync service. Enables the list of accepted alerts, which exists only while it is read.").String()
 		oscarInhibitionKeyFile            = kingpin.Flag("oscar.inhibition-key-file", "Dedicated OSCAR managed inhibition service credential file.").String()
 		oscarConversionKeys               = kingpin.Flag("oscar.conversion-ingress-key", "Confined producer/key-id:secret-file admission binding; repeat for each actor.").Strings()
 		actionEnabled                     = kingpin.Flag("oscar.native-actions", "Enable the version-gated native action owner.").Bool()
@@ -171,6 +172,28 @@ func run() int {
 		oscarPersistenceKey, keyErr = readOscarSilenceMutationKey(*oscarPersistenceKeyFile)
 		if keyErr != nil {
 			fmt.Fprintf(os.Stderr, "invalid OSCAR persistence key file: %v\n", keyErr)
+			return 1
+		}
+	}
+	var oscarArrivalsKey []byte
+	if *oscarArrivalsKeyFile != "" {
+		var keyErr error
+		oscarArrivalsKey, keyErr = readOscarSilenceMutationKey(*oscarArrivalsKeyFile)
+		others := []string{
+			*oscarSilenceKeyFile, *oscarPersistenceKeyFile, *oscarInhibitionKeyFile, *oscarInhibitionObservationKeyFile,
+			*actionKey, *actionOperator, *actionPolicy, *managedOwnerKey, *oscarConversionCallbackKey,
+		}
+		for _, binding := range *oscarConversionKeys {
+			_, path, _ := strings.Cut(binding, ":")
+			others = append(others, path)
+		}
+		for _, path := range others {
+			if other, err := readOscarSilenceMutationKey(path); keyErr == nil && err == nil && string(other) == string(oscarArrivalsKey) {
+				keyErr = fmt.Errorf("key is also in %s", path)
+			}
+		}
+		if keyErr != nil {
+			fmt.Fprintf(os.Stderr, "invalid OSCAR arrivals key file: %v\n", keyErr)
 			return 1
 		}
 	}
@@ -321,6 +344,7 @@ func run() int {
 		SilenceMutationKey:           oscarSilenceKey,
 		InhibitionKey:                oscarInhibitionKey,
 		PersistenceKey:               oscarPersistenceKey,
+		ArrivalsKey:                  oscarArrivalsKey,
 		InhibitionObservations:       *oscarInhibitionObservations,
 		InhibitionObservationURL:     *oscarInhibitionObservationURL,
 		InhibitionObservationKeyFile: *oscarInhibitionObservationKeyFile,

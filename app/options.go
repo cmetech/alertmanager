@@ -92,6 +92,7 @@ type Options struct {
 	SilenceMutationKey           []byte
 	InhibitionKey                []byte
 	PersistenceKey               []byte
+	ArrivalsKey                  []byte
 	InhibitionObservations       bool
 	InhibitionObservationURL     string
 	InhibitionObservationKeyFile string

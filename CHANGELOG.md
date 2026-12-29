@@ -1,3 +1,11 @@
+## Unreleased — A list of accepted alerts for the OSCAR sync service (OSC-1761)
+
+- Added: `GET /api/v2/oscar/arrivals` gives the alerts that were just accepted to the OSCAR sync service, before they are
+  grouped. The list is in memory, exists only while it is read, and never refuses an alert. A slow or missing reader
+  does not hold up alerts. See `doc/oscar-arrivals.md`.
+- Added: `--oscar.arrivals-key-file`. Without it nothing changes and the route does not exist.
+- Rollback: the previous image refuses the flag, so remove the flag first.
+
 ## Unreleased — Preserve webhook order when clocks differ (OSC-1807)
 
 - Opted-in profiles keep original sender times for ordering even when display times are capped at receipt. An old clear can no longer close a newer active alarm with matching sender evidence.

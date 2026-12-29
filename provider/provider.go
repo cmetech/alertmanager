@@ -103,3 +103,14 @@ type Alerts interface {
 	// Put adds the given set of alerts to the set.
 	Put(ctx context.Context, alerts ...*alert.Alert) error
 }
+
+type restoredContext struct{}
+
+// WithRestored marks an alert that is loaded again, such as after a restart, so
+// that a state observer does not take it for a new arrival.
+func WithRestored(ctx context.Context) context.Context {
+	return context.WithValue(ctx, restoredContext{}, true)
+}
+
+// IsRestored reports the mark of WithRestored.
+func IsRestored(ctx context.Context) bool { return ctx.Value(restoredContext{}) != nil }

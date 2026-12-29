@@ -11,7 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package oscarstate implements the bounded, proof-only native alert feed.
+// Package oscarstate implements the bounded native alert feed. The arrival list
+// of the sync service uses Take; Read serves only the proof tools.
 // It never acquires a provider lock or performs I/O during publication.
 package oscarstate
 
@@ -48,6 +49,10 @@ type Change struct {
 	Kind        Kind              `json:"kind"`
 	Fingerprint model.Fingerprint `json:"fingerprint"`
 	Alert       *alert.Alert      `json:"alert,omitempty"`
+	// Restored marks an alert that was loaded again and is not a new arrival.
+	Restored bool `json:"restored,omitempty"`
+
+	text int
 }
 
 // Batch advances Continue only through delivered changes, independently of Head.
@@ -71,6 +76,9 @@ type Feed struct {
 	ring                []Change
 	head                Cursor
 	headAt, heartbeatAt time.Time
+	first               uint64 // Last sequence no longer held.
+	text, maxText       int
+	dropped             uint64
 }
 
 // NewFeed creates a ring. Empty epoch generates a random process epoch; explicit
@@ -89,6 +97,14 @@ func NewFeed(capacity int, epoch string) *Feed {
 	return &Feed{ring: make([]Change, capacity), head: Cursor{Epoch: epoch}}
 }
 
+// NewBoundedFeed also limits the held text in bytes. The newest change is
+// always kept, even when it alone is larger.
+func NewBoundedFeed(capacity, maxText int) *Feed {
+	f := NewFeed(capacity, "")
+	f.maxText = maxText
+	return f
+}
+
 // CopyAlert returns an independently owned native alert, preserving its fingerprint.
 func CopyAlert(a *alert.Alert) *alert.Alert {
 	if a == nil {
@@ -100,11 +116,39 @@ func CopyAlert(a *alert.Alert) *alert.Alert {
 	return &c
 }
 
-// Publish assigns time and sequence and evicts the oldest entry in O(1).
+func textSize(a *alert.Alert) int {
+	if a == nil {
+		return 0
+	}
+	n := len(a.GeneratorURL)
+	for k, v := range a.Labels {
+		n += len(k) + len(v)
+	}
+	for k, v := range a.Annotations {
+		n += len(k) + len(v)
+	}
+	return n
+}
+
+// free forgets the oldest held change. The caller holds the mutex.
+func (f *Feed) free() {
+	oldest := &f.ring[f.first%uint64(len(f.ring))]
+	f.text -= oldest.text
+	*oldest = Change{}
+	f.first++
+}
+
+// Publish assigns time and sequence and evicts the oldest entries over a limit.
 func (f *Feed) Publish(c Change) {
 	c.Alert = CopyAlert(c.Alert)
+	c.text = textSize(c.Alert)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	for held := f.head.Sequence - f.first; held > 0 && (held == uint64(len(f.ring)) || f.maxText > 0 && f.text+c.text > f.maxText); held-- {
+		f.free()
+		f.dropped++
+	}
+	f.text += c.text
 	f.head.Sequence++
 	c.Sequence = f.head.Sequence
 	c.PublishedAt = time.Now().UTC()
@@ -154,7 +198,7 @@ func (f *Feed) readRetained(after Cursor, limit int) (Batch, error) {
 	if after.Sequence > f.head.Sequence {
 		return b, ErrFuture
 	}
-	if f.head.Sequence-after.Sequence > uint64(len(f.ring)) {
+	if after.Sequence < f.first {
 		return b, ErrGap
 	}
 	if limit <= 0 {
@@ -167,4 +211,49 @@ func (f *Feed) readRetained(after Cursor, limit int) (Batch, error) {
 		b.Continue.Sequence = c.Sequence
 	}
 	return b, nil
+}
+
+// Page is one answer of Take. Next is the position to confirm with.
+type Page struct {
+	Changes []Change
+	Next    Cursor
+	Gap     bool   // Changes may be missing before this page.
+	More    bool   // Other changes wait behind this page.
+	Dropped uint64 // Unconfirmed changes evicted since the feed began.
+}
+
+// Take confirms and frees every change up to after, then returns the following
+// ones: at most limit changes, and at most maxText bytes unless the first one
+// alone is larger. A position that this feed does not hold confirms nothing;
+// the page then starts at the oldest held change and reports a gap.
+// The payloads are shared and must not be modified.
+func (f *Feed) Take(after Cursor, limit, maxText int) Page {
+	f.mu.Lock()
+	held := f.head.Sequence - f.first
+	f.mu.Unlock()
+	// Publish waits for the lock, so take must not allocate. One place is for a
+	// change that arrives now: a page is never empty while changes wait.
+	return f.take(after, make([]Change, 0, min(uint64(limit), held+1)), maxText)
+}
+
+// take fills changes up to its capacity.
+func (f *Feed) take(after Cursor, changes []Change, maxText int) Page {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gap := after.Epoch != f.head.Epoch || after.Sequence < f.first || after.Sequence > f.head.Sequence
+	if !gap {
+		for f.first < after.Sequence {
+			f.free()
+		}
+	}
+	p := Page{Changes: changes, Next: Cursor{Epoch: f.head.Epoch, Sequence: f.first}, Gap: gap, Dropped: f.dropped}
+	for text := 0; len(p.Changes) < cap(p.Changes) && p.Next.Sequence < f.head.Sequence; p.Next.Sequence++ {
+		c := f.ring[p.Next.Sequence%uint64(len(f.ring))]
+		if text += c.text; text > maxText && len(p.Changes) > 0 {
+			break
+		}
+		p.Changes = append(p.Changes, c)
+	}
+	p.More = p.Next.Sequence < f.head.Sequence
+	return p
 }

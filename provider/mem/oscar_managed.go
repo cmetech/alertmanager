@@ -269,7 +269,7 @@ func (a *Alerts) applyOrdered(ctx context.Context, owner string, incoming *alert
 	for _, change := range changes {
 		a.callback.PostStore(change, existing[change.Fingerprint()])
 		if a.observer != nil {
-			a.observer.Upserted(change)
+			a.observer.Upserted(change, restore || provider.IsRestored(ctx))
 		}
 		messages = append(messages, &provider.Alert{Data: change, Header: metadata})
 	}

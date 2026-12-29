@@ -426,7 +426,7 @@ func (api *API) restorePersistence(ctx context.Context, e persistenceEvent) erro
 			return nil
 		}
 		a := alert.New(e.Alert, p.now(), false)
-		if err := api.alerts.Put(context.WithValue(ctx, persistenceRestore{}, e), a); err != nil {
+		if err := api.alerts.Put(provider.WithRestored(context.WithValue(ctx, persistenceRestore{}, e)), a); err != nil {
 			return err
 		}
 		current, err := p.current(a.Fingerprint())

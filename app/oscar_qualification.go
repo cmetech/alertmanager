@@ -58,7 +58,7 @@ func (o *Options) prepareQualification() error {
 	c.ReadKey = bytes.Clone(c.ReadKey)
 	c.PublisherKey = bytes.Clone(c.PublisherKey)
 	for _, key := range [][]byte{c.PublisherKey, c.ReadKey, []byte(c.Token)} {
-		if bytes.Equal(key, o.InhibitionKey) || bytes.Equal(key, o.SilenceMutationKey) || bytes.Equal(key, o.ConversionCallbackKey) {
+		if bytes.Equal(key, o.InhibitionKey) || bytes.Equal(key, o.SilenceMutationKey) || bytes.Equal(key, o.ConversionCallbackKey) || bytes.Equal(key, o.ArrivalsKey) {
 			return errors.New("qualification requires independent credentials")
 		}
 		for _, other := range o.ConversionAdmissionKeys {

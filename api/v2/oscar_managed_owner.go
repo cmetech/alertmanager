@@ -704,7 +704,7 @@ func (o *managedOwner) maintainEpisode(ctx context.Context, key string, restore 
 		return err
 	}
 	o.attachMember(a, key, s.Current)
-	if err = o.store.ApplyManaged(context.WithValue(ctx, persistenceRestore{}, true), key, a, s.Current.stamp(), func() error { return ctx.Err() }); err != nil {
+	if err = o.store.ApplyManaged(provider.WithRestored(context.WithValue(ctx, persistenceRestore{}, true)), key, a, s.Current.stamp(), func() error { return ctx.Err() }); err != nil {
 		return err
 	}
 	g.appliedGeneration, g.appliedAttempt = s.Current.Generation, s.Current.claims().Attempt

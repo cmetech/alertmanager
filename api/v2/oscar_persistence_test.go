@@ -536,6 +536,11 @@ func TestPersistenceStaleStartAC3(t *testing.T) {
 	require.ErrorIs(t, err, errStale)
 }
 
+type restoreMarks struct{ got []bool }
+
+func (o *restoreMarks) Upserted(_ *alert.Alert, restored bool) { o.got = append(o.got, restored) }
+func (o *restoreMarks) Deleted(*alert.Alert)                   {}
+
 func TestPersistenceReplayKeepsLatestProjectionAC4(t *testing.T) {
 	t.Parallel()
 	api, a, _, calls := persistenceFixture(t)
@@ -543,6 +548,8 @@ func TestPersistenceReplayKeepsLatestProjectionAC4(t *testing.T) {
 	store, err := mem.NewAlerts(t.Context(), time.Hour, 0, nil, promslog.NewNopLogger(), eventrecorder.NopRecorder(), prometheus.NewRegistry(), nil)
 	require.NoError(t, err)
 	t.Cleanup(store.Close)
+	marks := &restoreMarks{}
+	store.SetStateObserver(marks)
 	restored := newPersistence(t.TempDir())
 	restored.current = store.Get
 	api.alerts = store
@@ -566,6 +573,7 @@ func TestPersistenceReplayKeepsLatestProjectionAC4(t *testing.T) {
 	current, err = store.Get(a.Fingerprint())
 	require.NoError(t, err)
 	require.True(t, current.Resolved())
+	require.Equal(t, []bool{true, true, true}, marks.got, "OSC-1761 AC-5")
 }
 
 func TestPersistenceReconcilesVerifiedStartupAC4(t *testing.T) {
@@ -924,6 +932,8 @@ func TestPersistenceManagedMaintenanceRestoresMissAC4(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 	store.EnableManaged()
+	marks := &restoreMarks{}
+	store.SetStateObserver(marks)
 	store.SetPersistence(p.admit, func(*alert.Alert) {})
 	raw, err := os.ReadFile("testdata/managed_operation_v1.json")
 	require.NoError(t, err)
@@ -957,6 +967,7 @@ func TestPersistenceManagedMaintenanceRestoresMissAC4(t *testing.T) {
 	require.True(t, current.PersistenceReady == nil || current.PersistenceReady())
 	require.Contains(t, p.records, key)
 	require.Empty(t, *calls)
+	require.Equal(t, []bool{true}, marks.got, "OSC-1761 AC-5")
 }
 
 func TestPersistenceStableRefreshDuringPublicationAC1(t *testing.T) {

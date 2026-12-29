@@ -48,6 +48,7 @@ import (
 // API represents all APIs of Alertmanager.
 type API struct {
 	v2                *apiv2.API
+	arrivals          http.Handler
 	connect           *apiconnect.API
 	deprecationRouter *V1DeprecationRouter
 	corsHandler       func(http.Handler) http.Handler
@@ -65,9 +66,11 @@ type Options struct {
 	ActionOwner                                             apiv2.ActionOwnerConfig
 	ManagedOwnerScheme, ManagedOwnerCA, ManagedOwnerKeyFile string
 	// SilenceMutationKey enables OSCAR's native silence-write guard when set.
-	SilenceMutationKey      []byte
-	InhibitionKey           []byte
-	PersistenceKey          []byte
+	SilenceMutationKey []byte
+	InhibitionKey      []byte
+	PersistenceKey     []byte
+	// ArrivalsKey enables the arrival list of the sync service when set.
+	ArrivalsKey             []byte
 	PersistenceDir          string
 	ManagedInhibition       *config.Coordinator
 	ConversionAdmissionKeys map[string][]byte
@@ -232,6 +235,12 @@ func NewWithActionDialer(opts Options, dial apiv2.ActionDialer) (*API, error) {
 	// Conversion installation rebuilds its wrapper from the base handler. Mount
 	// the managed API last so it wraps every OSCAR guard and stays reachable.
 	v2.ConfigureManagedInhibition(opts.ManagedInhibition, opts.InhibitionKey)
+	var arrivals http.Handler
+	if len(opts.ArrivalsKey) > 0 {
+		if arrivals, err = apiv2.NewArrivals(opts.Alerts, opts.ArrivalsKey, effective.logger); err != nil {
+			return nil, err
+		}
+	}
 	connect := apiconnect.NewAPI(effective.connect)
 
 	requestsInFlight := prometheus.NewGauge(prometheus.GaugeOpts{
@@ -256,6 +265,7 @@ func NewWithActionDialer(opts Options, dial apiv2.ActionDialer) (*API, error) {
 	return &API{
 		deprecationRouter:        NewV1DeprecationRouter(effective.logger.With("version", "v1")),
 		v2:                       v2,
+		arrivals:                 arrivals,
 		connect:                  connect,
 		corsHandler:              opts.CORSHandler,
 		requestDuration:          opts.RequestDuration,
@@ -321,6 +331,10 @@ func (api *API) Register(r *route.Router, routePrefix string) *http.ServeMux {
 	v2Handler = api.limitHandler(v2Handler)
 	if api.timeout > 0 {
 		v2Handler = apiv2.WithScopedPageReadDeadline(v2Handler)
+	}
+	if api.arrivals != nil {
+		// Outside the GET limit, so that slow pages cannot keep the reader out.
+		mux.Handle(apiPrefix+apiv2.ArrivalsPath, api.instrumentHandler(apiPrefix, api.arrivals))
 	}
 	mux.Handle(apiPrefix+"/api/v2/", api.instrumentHandler(apiPrefix, http.StripPrefix(apiPrefix, v2Handler)))
 

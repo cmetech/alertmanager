@@ -387,6 +387,9 @@ func (a *App) setup(dial api.ActionDialer) error {
 		eventRec.SetClusterPeer(peer)
 	}
 
+	if opts.StateObserver != nil && len(opts.ArrivalsKey) > 0 {
+		return errors.New("a state observer excludes the arrival list")
+	}
 	alerts, err := mem.NewAlerts(
 		context.Background(),
 		opts.AlertGCInterval,
@@ -463,6 +466,7 @@ func (a *App) setup(dial api.ActionDialer) error {
 		SilenceMutationKey:         opts.SilenceMutationKey,
 		InhibitionKey:              opts.InhibitionKey,
 		PersistenceKey:             opts.PersistenceKey,
+		ArrivalsKey:                opts.ArrivalsKey,
 		PersistenceDir:             opts.DataDir,
 		ManagedInhibition:          configCoordinator,
 		ActionOwner:                actionOwner,
