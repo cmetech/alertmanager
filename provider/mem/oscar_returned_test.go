@@ -42,6 +42,7 @@ func TestReturnedAtFollowsAnExplicitClear(t *testing.T) {
 		"returned, then the end ran out, new start":   {[]report{{0, 3600, 0, false}, {0, 10, 10, false}, {15, 21, 15, false}, {25, 3600, 25, false}}, 15},
 		"returned twice":                              {[]report{{0, 3600, 0, false}, {0, 10, 10, false}, {15, 3600, 15, false}, {15, 20, 20, false}, {25, 3600, 25, false}}, 25},
 		"garbage collection between clear and return": {[]report{{0, 3600, 0, false}, {0, 10, 10, true}, {15, 3600, 15, false}}, 15},
+		"clear, a report that is over already":        {[]report{{0, 3600, 0, false}, {0, 10, 10, false}, {12, 14, 15, false}}, 0},
 		"never seen before":                           {[]report{{15, 3600, 15, false}}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -68,6 +69,24 @@ func TestReturnedAtFollowsAnExplicitClear(t *testing.T) {
 			require.True(t, s.ReturnedAt.Equal(at(c.want)), s.ReturnedAt.Sub(now))
 		})
 	}
+}
+
+// A very short resolve timeout ends close to the receipt, but it still only ran out.
+func TestReturnedAtIgnoresTimeouts(t *testing.T) {
+	t.Parallel()
+	p, err := NewAlerts(t.Context(), time.Hour, 0, nil, promslog.NewNopLogger(), eventrecorder.NopRecorder(), prometheus.NewRegistry(), nil)
+	require.NoError(t, err)
+	defer p.Close()
+	now := time.Now().Add(-time.Minute)
+	put := func(start time.Time) *alert.Alert {
+		s := alert.New(model.Alert{Labels: model.LabelSet{"alertname": "A"}, StartsAt: start, EndsAt: start.Add(time.Second)}, start, true)
+		require.NoError(t, p.Put(t.Context(), s))
+		s, err := p.Get(s.Fingerprint())
+		require.NoError(t, err)
+		return s
+	}
+	put(now)
+	require.Zero(t, put(now.Add(5*time.Second)).ReturnedAt)
 }
 
 func TestManagedAlertReturnedAt(t *testing.T) {

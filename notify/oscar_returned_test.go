@@ -72,6 +72,14 @@ func TestReturnedMemberIsToldOnce(t *testing.T) {
 	require.Empty(t, sent, "told")
 	sent, _ = f.due(t, "a", returnedMember("A", t0.Add(2*time.Second), t0.Add(2*time.Second)), returnedMember("B", t0, time.Time{}))
 	require.Len(t, sent, 2, "it returned once more")
+
+	over := returnedMember("A", t0.Add(3*time.Second), t0.Add(3*time.Second))
+	over.EndsAt = t0.Add(4 * time.Second)
+	sent, accept = f.due(t, "a", over, returnedMember("B", t0, time.Time{}))
+	require.Len(t, sent, 2, "its end is sent")
+	accept()
+	sent, _ = f.due(t, "a", over, returnedMember("B", t0, time.Time{}))
+	require.Empty(t, sent, "a member that ended again has not returned")
 }
 
 func TestReturnedMemberPerIntegration(t *testing.T) {
