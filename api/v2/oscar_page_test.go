@@ -79,6 +79,14 @@ func TestOscarPageReportsTimeMuteOnOneOfMultipleRoutes(t *testing.T) {
 	require.Len(t, page.Records, 1)
 	require.Equal(t, "active", page.Records[0].Status.State)
 	require.Equal(t, []string{"quiet"}, page.Timing[a.Fingerprint().String()].MutedBy)
+	for query, code := range map[string]int{"silenced,inhibited": 200, "persistence": 200, "silenced,silenced": 400, "pending": 400} {
+		w := httptest.NewRecorder()
+		api.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v2/oscar/alerts/page?delivery_controls="+query, nil))
+		require.Equal(t, code, w.Code, query)
+		if code == 200 {
+			require.Contains(t, w.Body.String(), `"total_records":0`)
+		}
+	}
 	for _, tc := range []struct {
 		state string
 		count int
@@ -438,6 +446,7 @@ func TestEffectiveFingerprintCollisionThroughReadHandlersAndTiming(t *testing.T)
 	now := time.Now()
 	f := readFloorFixture{views: map[model.Fingerprint]*alert.Alert{}}
 	var target *alert.Alert
+	var inhibitorFP string
 	for n, severity := range []string{"major", "minor"} {
 		s := alert.New(model.Alert{Labels: model.LabelSet{"host": "h", "severity": model.LabelValue(severity)}, StartsAt: now, EndsAt: now.Add(time.Hour)}, now, false)
 		require.NoError(t, store.Put(t.Context(), s))
@@ -449,6 +458,8 @@ func TestEffectiveFingerprintCollisionThroughReadHandlersAndTiming(t *testing.T)
 		f.views[s.Fingerprint()] = effective
 		if n == 1 {
 			target = effective
+		} else {
+			inhibitorFP = s.Fingerprint().String()
 		}
 	}
 	groups := func(ctx context.Context, _ func(*dispatch.Route) bool, filter dispatch.AlertFilter) (dispatch.AlertGroups, map[model.Fingerprint][]string, error) {
@@ -469,9 +480,14 @@ func TestEffectiveFingerprintCollisionThroughReadHandlersAndTiming(t *testing.T)
 	api.Update(cfg, func(ctx context.Context, l labelset.LabelSet) { i.Mutes(ctx, l) })
 	api.PublishTiming(cfg, map[string][]TimingIntegration{"team": {{Name: "webhook"}}}, timingMuter{}, nil)
 	require.True(t, i.HasInhibitor(target.Labels, target.ProviderSource().Fingerprint()))
-	for _, path := range []string{"/api/v2/alerts", "/api/v2/alerts/groups", "/api/v2/oscar/alerts/page"} {
-		w := httptest.NewRecorder()
-		api.Handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+	api.Handler = api.scopedPageRoutes(api.Handler, []byte(scopeTestKey))
+	for _, path := range []string{"/api/v2/alerts", "/api/v2/alerts/groups", "/api/v2/oscar/alerts/page", scopeTestPath} {
+		w := newScopedRecorder()
+		req := httptest.NewRequest("GET", path, nil)
+		if path == scopeTestPath {
+			req = scopedRequest(`{"version":1,"scope":{"unrestricted":true,"allow":[],"deny":[]},"query":{}}`, "native-scoped-page-v1", time.Now())
+		}
+		api.Handler.ServeHTTP(w, req)
 		require.Equal(t, 200, w.Code)
 		var body any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
@@ -488,7 +504,7 @@ func TestEffectiveFingerprintCollisionThroughReadHandlersAndTiming(t *testing.T)
 					status, ok := v["status"].(map[string]any)
 					if ok {
 						require.Equal(t, "suppressed", status["state"])
-						require.NotEmpty(t, status["inhibitedBy"])
+						require.Contains(t, status["inhibitedBy"], inhibitorFP)
 						found = true
 					}
 				}
@@ -499,7 +515,7 @@ func TestEffectiveFingerprintCollisionThroughReadHandlersAndTiming(t *testing.T)
 		}
 		walk(body)
 		require.True(t, found, path)
-		if strings.HasSuffix(path, "/page") {
+		if strings.HasSuffix(path, "/page") || path == scopeTestPath {
 			var page struct {
 				SourceSeverity map[string]string `json:"source_severity_by_fingerprint"`
 				Timing         map[string]struct {
@@ -514,4 +530,125 @@ func TestEffectiveFingerprintCollisionThroughReadHandlersAndTiming(t *testing.T)
 			require.Equal(t, "suppressed", steps[0].State)
 		}
 	}
+	body := `{"version":1,"scope":{"unrestricted":false,"allow":[{"items":[{"field":"label:severity","operator":"equals","value":"minor"}]}],"deny":[]},"query":{"severity":["major"]}}`
+	w := newScopedRecorder()
+	api.Handler.ServeHTTP(w, scopedRequest(body, "native-scoped-page-v1", time.Now()))
+	require.Equal(t, 200, w.Code)
+	var scoped struct {
+		Total   int `json:"total_records"`
+		Records []struct {
+			Fingerprint string
+			Labels      map[string]string
+			Status      struct {
+				State       string
+				InhibitedBy []string
+			}
+		}
+		Source map[string]string `json:"source_severity_by_fingerprint"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &scoped))
+
+	require.Equal(t, 1, scoped.Total)
+	require.Len(t, scoped.Records, 1)
+	require.Equal(t, "suppressed", scoped.Records[0].Status.State)
+	require.Empty(t, scoped.Records[0].Status.InhibitedBy)
+	fp := target.ProviderSource().Fingerprint().String()
+	require.Equal(t, fp, scoped.Records[0].Fingerprint)
+	require.Equal(t, "major", scoped.Records[0].Labels["severity"])
+	require.Equal(t, map[string]string{fp: "minor"}, scoped.Source)
+	// The same reference is visible when both provider records appear on the restricted page.
+	body = `{"version":1,"scope":{"unrestricted":false,"allow":[{"items":[{"field":"label:host","operator":"equals","value":"h"}]}],"deny":[]},"query":{}}`
+	w = newScopedRecorder()
+	api.Handler.ServeHTTP(w, scopedRequest(body, "native-scoped-page-v1", time.Now()))
+	require.Equal(t, 200, w.Code)
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &scoped))
+	require.Len(t, scoped.Records, 2)
+	foundTarget := false
+	for _, row := range scoped.Records {
+		if row.Fingerprint == fp {
+			foundTarget = true
+			require.Equal(t, []string{inhibitorFP}, row.Status.InhibitedBy)
+		}
+	}
+	require.True(t, foundTarget)
+}
+
+func TestPersistencePreviewDoesNotApply(t *testing.T) {
+	api, a, _, _ := persistenceFixture(t)
+	store, err := mem.NewAlerts(t.Context(), time.Minute, 0, nil, promslog.NewNopLogger(), eventrecorder.NopRecorder(), prometheus.NewRegistry(), nil)
+	require.NoError(t, err)
+	t.Cleanup(store.Close)
+	api.alerts = store
+	require.NoError(t, store.Put(t.Context(), a))
+	set := api.persistence.active
+	result, err := api.persistencePreview(set, set.Rules[0].ID, nil)
+	require.NoError(t, err)
+	body := result.(map[string]any)
+	require.Equal(t, 1, body["match_count"])
+	require.Equal(t, []string{set.Rules[1].ID}, body["overlap_ids"])
+	effects := body["effects"].([]previewEffect)
+	require.Equal(t, "ticket", effects[1].Action)
+	require.Equal(t, 1800, effects[1].Duration)
+	require.Equal(t, 900, effects[0].Duration)
+	require.Zero(t, effects[0].Critical)
+	_, err = api.persistencePreview(set, "missing", nil)
+	require.Error(t, err)
+}
+
+func TestScopedPageControlsBeforePagingAC5(t *testing.T) {
+	store, err := mem.NewAlerts(t.Context(), time.Hour, 0, nil, promslog.NewNopLogger(), eventrecorder.NopRecorder(), prometheus.NewRegistry(), nil)
+	require.NoError(t, err)
+	t.Cleanup(store.Close)
+	api, err := NewAPI(store, nil, nil, nil, promslog.NewNopLogger(), prometheus.NewRegistry())
+	require.NoError(t, err)
+	cfg, err := config.Load("route:\n  receiver: team\nreceivers:\n- name: team\n")
+	require.NoError(t, err)
+	api.Update(cfg, func(ctx context.Context, l labelset.LabelSet) {
+		m, _ := marker.FromContext(ctx)
+		m.SetSilenced(l.Fingerprint(), []string{"maintenance"})
+		m.SetInhibited(l.Fingerprint(), []string{"secret-parent"})
+	})
+	api.Handler = api.scopedPageRoutes(api.Handler, []byte(scopeTestKey))
+	api.persistence = newPersistence(t.TempDir())
+	now := time.Now().UTC()
+	for i := range 7 {
+		team := "allowed"
+		if i == 0 {
+			team = "outside"
+		}
+		a := alert.New(model.Alert{Labels: model.LabelSet{"alertname": model.LabelValue(fmt.Sprintf("alarm%d", i)), "team": model.LabelValue(team)}, StartsAt: now, EndsAt: now.Add(time.Hour)}, now, false)
+		require.NoError(t, store.Put(t.Context(), a))
+		if i != 6 {
+			api.persistence.records[identity(a)] = persistenceEvent{StartsAt: now, Fingerprint: a.Fingerprint().String(), Persistence: persistenceDecision{Pending: []persistenceAction{{Action: "ticket", AdmittedAt: now, EligibleAt: now.Add(time.Minute), Revision: 2, RuleIDs: []string{"id"}}}}}
+		}
+	}
+	var names []string
+	for page := 1; page <= 3; page++ {
+		request := fmt.Sprintf(`{"version":1,"scope":{"unrestricted":false,"allow":[{"items":[{"field":"label:team","operator":"equals","value":"allowed"}]}],"deny":[]},"query":{"column":["alertname"],"order":["asc"],"page":["%d"],"perPage":["2"],"delivery_controls":["silenced,inhibited,persistence"]}}`, page)
+		w := newScopedRecorder()
+		api.Handler.ServeHTTP(w, scopedRequest(request, "native-scoped-page-v1", time.Now()))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.NotContains(t, w.Body.String(), "secret-parent")
+		var data struct {
+			Total    int                     `json:"total_records"`
+			Pages    int                     `json:"total_pages"`
+			Controls map[string]pageControls `json:"delivery_controls_by_fingerprint"`
+			Records  []struct {
+				Fingerprint string
+				Labels      map[string]string
+			}
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &data))
+		require.Equal(t, 5, data.Total)
+		require.Equal(t, 3, data.Pages)
+		require.Len(t, data.Controls, len(data.Records))
+		for _, row := range data.Records {
+			c := data.Controls[row.Fingerprint]
+			require.True(t, c.Silenced && c.Inhibited && !c.Unknown)
+			require.Len(t, c.Pending, 1)
+			require.Empty(t, c.Pending[0].RuleIDs)
+			names = append(names, row.Labels["alertname"])
+		}
+	}
+	require.Equal(t, []string{"alarm1", "alarm2", "alarm3", "alarm4", "alarm5"}, names)
 }

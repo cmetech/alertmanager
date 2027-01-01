@@ -18,6 +18,114 @@ produces:
 basePath: "/api/v2/"
 
 paths:
+  /oscar/inhibition/status:
+    get:
+      tags: [oscarInhibition]
+      operationId: getOscarInhibitionStatus
+      description: Internal managed inhibition status; requires the dedicated service credential.
+      parameters:
+        - $ref: '#/parameters/oscarInhibitionKey'
+      responses:
+        '200':
+          description: Active and durable state are reported separately. ETag is the concurrency authority.
+          headers:
+            ETag:
+              type: string
+          schema:
+            $ref: '#/definitions/oscarInhibitionStatus'
+        '403':
+          description: Invalid or missing service credential
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '503':
+          description: Managed coordinator unavailable
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+  /oscar/inhibition/validate:
+    post:
+      tags: [oscarInhibition]
+      operationId: validateOscarInhibition
+      description: Validate and canonicalize a complete structured managed set without side effects.
+      parameters:
+        - $ref: '#/parameters/oscarInhibitionKey'
+        - in: body
+          name: body
+          required: true
+          schema:
+            $ref: '#/definitions/oscarInhibitionSet'
+      responses:
+        '200':
+          description: Canonical definition and semantic digest
+          schema:
+            $ref: '#/definitions/oscarInhibitionValidation'
+        '400':
+          description: Invalid authored rules
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '403':
+          description: Invalid or missing service credential
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '413':
+          description: Request exceeds byte limit
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+  /oscar/inhibition/rules:
+    put:
+      tags: [oscarInhibition]
+      operationId: putOscarInhibitionRules
+      description: Replace the whole managed set. Errors may follow activation; inspect status and reconcile. Same-content retries repair durability without activating components.
+      parameters:
+        - $ref: '#/parameters/oscarInhibitionKey'
+        - in: header
+          name: If-Match
+          required: true
+          type: string
+        - in: body
+          name: body
+          required: true
+          schema:
+            $ref: '#/definitions/oscarInhibitionSet'
+      responses:
+        '200':
+          description: Active and durable confirmation
+          headers:
+            ETag:
+              type: string
+          schema:
+            $ref: '#/definitions/oscarInhibitionStatus'
+        '400':
+          description: Invalid authored rules
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '403':
+          description: Invalid or missing service credential
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '409':
+          description: Reserved name conflict in base configuration
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '412':
+          description: Stale ETag; re-read native and SQL state
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '413':
+          description: Request exceeds byte limit
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '422':
+          description: Runtime activation failed
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '428':
+          description: If-Match required
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
+        '503':
+          description: Persistence unconfirmed or coordinator unavailable
+          schema:
+            $ref: '#/definitions/oscarInhibitionError'
   /status:
     get:
       tags:
@@ -164,6 +272,7 @@ paths:
         - $ref: '#/parameters/oscarActionSubject'
         - $ref: '#/parameters/oscarActionGrant'
         - $ref: '#/parameters/oscarActionSignature'
+        - $ref: '#/parameters/oscarActionScope'
         - name: X-Oscar-Action-Recovery
           in: header
           type: string
@@ -202,6 +311,7 @@ paths:
         - $ref: '#/parameters/oscarActionSubject'
         - $ref: '#/parameters/oscarActionGrant'
         - $ref: '#/parameters/oscarActionSignature'
+        - $ref: '#/parameters/oscarActionScope'
         - name: body
           in: body
           required: true
@@ -220,6 +330,36 @@ paths:
         '409': {description: Native lifecycle or operation conflict}
         '413': {description: Request too large}
         '503': {description: Native authority unavailable}
+  /oscar/actions/contact-check:
+    post:
+      tags: [alert]
+      operationId: checkOscarActionContact
+      description: Private owner check for one frozen human worker contact. Performs no admission or settlement.
+      parameters:
+        - $ref: '#/parameters/oscarActionSender'
+        - $ref: '#/parameters/oscarActionKeyId'
+        - $ref: '#/parameters/oscarActionTime'
+        - $ref: '#/parameters/oscarActionSubject'
+        - $ref: '#/parameters/oscarActionGrant'
+        - $ref: '#/parameters/oscarActionSignature'
+        - $ref: '#/parameters/oscarActionScope'
+        - name: body
+          in: body
+          required: true
+          schema: {$ref: '#/definitions/oscarContactCheck'}
+      responses:
+        '200':
+          description: Exact authorized request bytes including fresh nonce
+          headers:
+            X-Oscar-Contact-Response:
+              type: string
+              description: Operator HMAC over purpose, request signature and exact response digest
+          schema: {$ref: '#/definitions/oscarContactCheck'}
+        '400': {description: Invalid contact binding}
+        '401': {description: Invalid action assertion}
+        '403': {description: Contact permission denied}
+        '409': {description: Changed or unavailable contact}
+        '503': {description: Native authority unavailable}
   /oscar/actions/{operation_id}:
     get:
       tags: [alert]
@@ -232,6 +372,7 @@ paths:
         - $ref: '#/parameters/oscarActionSubject'
         - $ref: '#/parameters/oscarActionGrant'
         - $ref: '#/parameters/oscarActionSignature'
+        - $ref: '#/parameters/oscarActionScope'
         - {name: operation_id, in: path, type: string, format: uuid, required: true}
       responses:
         '200':
@@ -245,6 +386,44 @@ paths:
         '409': {description: Native lifecycle or operation conflict}
         '413': {description: Request too large}
         '503': {description: Native authority unavailable}
+  /oscar/alerts/scoped-page:
+    post:
+      tags: [alert]
+      operationId: getOscarScopedAlertsPage
+      description: Read a native page under an operator-signed authority. See docs/alerts_api.md for the HMAC transcript and limits.
+      parameters:
+        - {in: header, name: X-Oscar-Read-Sender, type: string, required: true, description: 'operator'}
+        - {in: header, name: X-Oscar-Read-Key-Id, type: string, required: true, description: 'v1'}
+        - {in: header, name: X-Oscar-Read-Time, type: string, required: true, description: 'Unix timestamp in seconds'}
+        - {in: header, name: X-Oscar-Read-Subject, type: string, required: true, description: 'Unpadded base64url of the acting operator ID'}
+        - {in: header, name: X-Oscar-Read-Grant, type: string, required: true, description: 'read:alerts'}
+        - {in: header, name: X-Oscar-Read-Signature, type: string, required: true, description: 'Hex HMAC-SHA256 over the scoped read transcript'}
+        - in: body
+          name: request
+          required: true
+          schema:
+            $ref: '#/definitions/oscarScopedPageRequest'
+      responses:
+        '200':
+          description: Authorized native page with contract version 2
+          headers:
+            X-Oscar-Scoped-Page-Version: {type: string, description: Signed scope contract version 1}
+          schema:
+            $ref: '#/definitions/oscarAlertPage'
+        '400':
+          description: Invalid envelope, policy or paging parameters
+        '401':
+          description: Invalid read assertion or operator key unavailable
+        '405':
+          description: Method must be POST
+        '408':
+          description: Request body read deadline expired
+        '413':
+          description: Body exceeds the read limit
+        '500':
+          $ref: '#/responses/InternalServerError'
+        '503':
+          description: Overall request timeout expired, concurrent read limit reached, or transport read deadline unavailable
   /oscar/alerts/page:
     get:
       tags:
@@ -284,6 +463,10 @@ paths:
           type: string
         - in: query
           name: quick_search
+          type: string
+        - in: query
+          name: delivery_controls
+          description: Comma-separated intersection of silenced, inhibited, persistence and unknown.
           type: string
         - in: query
           name: grid_filter
@@ -438,6 +621,12 @@ responses:
       type: string
 
 parameters:
+  oscarInhibitionKey:
+    name: X-Oscar-Inhibition-Key
+    in: header
+    required: true
+    type: string
+    description: Dedicated internal managed inhibition service credential.
   oscarActionSender:
     name: X-Oscar-Action-Sender
     in: header
@@ -463,6 +652,11 @@ parameters:
     in: header
     type: string
     required: true
+  oscarActionScope:
+    name: X-Oscar-Action-Scope
+    in: header
+    type: string
+    description: Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.
   oscarActionSignature:
     name: X-Oscar-Action-Signature
     in: header
@@ -479,6 +673,209 @@ parameters:
       type: string
 
 definitions:
+  oscarScopedPageRequest:
+    type: object
+    additionalProperties: false
+    required: [version, scope, query]
+    properties:
+      version: {type: integer, enum: [1]}
+      query:
+        type: object
+        description: Existing OSCAR GET page parameters, each represented as an array of strings.
+        additionalProperties:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {type: string}
+      scope:
+        type: object
+        additionalProperties: false
+        required: [unrestricted, allow, deny]
+        properties:
+          unrestricted: {type: boolean}
+          allow:
+            type: array
+            maxItems: 32
+            items: {$ref: '#/definitions/oscarPageScopeGroup'}
+          deny:
+            type: array
+            maxItems: 32
+            items: {$ref: '#/definitions/oscarPageScopeGroup'}
+  oscarPageScopeGroup:
+    x-elm-omit-absent: logicOperator
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      logicOperator: {type: string, enum: [and, or]}
+      items:
+        type: array
+        minItems: 1
+        maxItems: 100
+        items:
+          type: object
+          additionalProperties: false
+          required: [field, operator, value]
+          properties:
+            field: {type: string, pattern: '^label:.+'}
+            operator: {type: string, enum: [equals, isAnyOf]}
+            value:
+              x-elm-json-value: true
+              description: A string for equals or an array of 1 through 100 strings for isAnyOf.
+  oscarInhibitionMatcher:
+    type: object
+    additionalProperties: false
+    required: [label, operator, value]
+    properties:
+      label:
+        type: string
+      operator:
+        type: string
+        pattern: '^(=|!=|=~|!~)$'
+      value:
+        type: string
+  oscarInhibitionRule:
+    type: object
+    additionalProperties: false
+    required: [name, source_matchers, target_matchers, equal]
+    properties:
+      name:
+        type: string
+        pattern: '^oscar-inh-([1-9][0-9]*)-r[1-9][0-9]*$'
+      source_matchers:
+        type: array
+        items:
+          $ref: '#/definitions/oscarInhibitionMatcher'
+      target_matchers:
+        type: array
+        items:
+          $ref: '#/definitions/oscarInhibitionMatcher'
+      equal:
+        type: array
+        items:
+          type: string
+  oscarInhibitionSet:
+    type: object
+    additionalProperties: false
+    required: [rules]
+    properties:
+      rules:
+        type: array
+        items:
+          $ref: '#/definitions/oscarInhibitionRule'
+  oscarInhibitionValidation:
+    type: object
+    properties:
+      digest:
+        type: string
+      rules:
+        type: array
+        items:
+          $ref: '#/definitions/oscarInhibitionRule'
+  oscarInhibitionError:
+    type: object
+    properties:
+      code:
+        type: string
+      message:
+        type: string
+      errors:
+        type: array
+        items:
+          type: object
+          properties:
+            field:
+              type: string
+            message:
+              type: string
+      status:
+        $ref: '#/definitions/oscarInhibitionStatus'
+  oscarInhibitionStatus:
+    type: object
+    properties:
+      contract_version:
+        type: integer
+      build_version:
+        type: string
+      instance_id:
+        type: string
+      runtime_epoch:
+        type: string
+      etag:
+        type: string
+      active_digest:
+        type: string
+      persisted_digest:
+        type: string
+      active_generation:
+        type: integer
+        format: uint64
+      persisted_generation:
+        type: integer
+        format: uint64
+      managed_file_healthy:
+        type: boolean
+      last_successful_base_identity:
+        type: string
+      external_rule_names:
+        type: array
+        items:
+          type: string
+      rules:
+        type: array
+        items:
+          $ref: '#/definitions/oscarInhibitionRule'
+      error:
+        type: object
+        properties:
+          code:
+            type: string
+          message:
+            type: string
+      limits:
+        type: object
+        additionalProperties:
+          type: integer
+      recording:
+        type: object
+        properties:
+          supported:
+            type: boolean
+          flag_enabled:
+            type: boolean
+          sink_configured:
+            type: boolean
+          sink_initialized:
+            type: boolean
+          interest_active:
+            type: boolean
+          state:
+            type: string
+          runtime_epoch:
+            type: string
+          last_successful_receipt:
+            type: string
+            x-nullable: true
+          problem_since:
+            type: string
+            x-nullable: true
+          recovered_at:
+            type: string
+            x-nullable: true
+          admitted:
+            type: integer
+          capture_drops:
+            type: integer
+          suppressed_repeats:
+            type: integer
+          cache_bypasses:
+            type: integer
+          queue_length:
+            type: integer
+          output_drops:
+            type: integer
+          output_failures:
+            type: integer
   oscarEpisodeRef:
     x-elm-natural-fields: true
     type: object
@@ -515,6 +912,18 @@ definitions:
       binding_id: {type: string, format: uuid}
       revision_id: {type: string, format: uuid}
       cancellation_generation: {type: integer, format: uint64, x-elm-integer: Natural, minimum: 0}
+  oscarContactCheck:
+    type: object
+    additionalProperties: false
+    required: [nonce, operation_id, command_digest, episode_ref, severity_revision, target_key, effect_digest]
+    properties:
+      nonce: {type: string, pattern: '^[a-f0-9]{64}$'}
+      operation_id: {type: string, format: uuid}
+      command_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+      episode_ref: {$ref: '#/definitions/oscarEpisodeRef'}
+      severity_revision: {type: integer, minimum: 0}
+      target_key: {type: string, pattern: '^[a-f0-9]{64}$'}
+      effect_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
   oscarActionRequest:
     type: object
     additionalProperties: false
@@ -773,6 +1182,11 @@ definitions:
         type: object
         additionalProperties:
           $ref: '#/definitions/oscarAlertTiming'
+      delivery_controls_by_fingerprint:
+        type: object
+        description: Independent silenced, inhibited and unknown flags, pending actions and server_time for each selected fingerprint.
+        additionalProperties:
+          $ref: '#/definitions/oscarDeliveryControls'
       source_severity_by_fingerprint:
         type: object
         description: Source severity from the same sampled alert, present when it differs from the effective severity.
@@ -784,6 +1198,42 @@ definitions:
       - total_records
       - total_pages
       - timing_by_fingerprint
+  oscarDeliveryControls:
+    type: object
+    required: [silenced, inhibited, unknown, server_time, pending]
+    properties:
+      silenced:
+        type: boolean
+      inhibited:
+        type: boolean
+      unknown:
+        type: boolean
+      server_time:
+        type: string
+      pending:
+        type: array
+        items:
+          $ref: '#/definitions/oscarPendingAction'
+  oscarPendingAction:
+    type: object
+    required: [action, revision, rule_ids, admitted_at, eligible_at]
+    properties:
+      action:
+        type: string
+      revision:
+        type: integer
+        format: int64
+      rule_ids:
+        type: array
+        items:
+          type: string
+      admitted_at:
+        type: string
+      eligible_at:
+        type: string
+      episode:
+        type: string
+        description: Exact admission identifier for authorized early release on the private native page.
   oscarAlertTiming:
     type: object
     properties:
@@ -856,6 +1306,9 @@ definitions:
           startsAt:
             type: string
             format: date-time
+          startsAtRaw:
+            type: string
+            description: Exact UTC RFC3339Nano native occurrence start; startsAt retains its existing millisecond serialization.
           updatedAt:
             type: string
             format: date-time

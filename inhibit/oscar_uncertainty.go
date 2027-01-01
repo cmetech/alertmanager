@@ -4,6 +4,7 @@
 package inhibit
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -129,10 +130,25 @@ func (ih *Inhibitor) MayDependOnUnresolved(target model.LabelSet, source model.F
 // HasInhibitor checks the native rule cache without recording an additional
 // muted event for each local provider recheck.
 func (ih *Inhibitor) HasInhibitor(target model.LabelSet, source model.Fingerprint) bool {
+	return ih.holds(nil, target, nil, source)
+}
+
+// HoldsView is HasInhibitor for a native dispatch view of provider member
+// source. A found hold is recorded like MutesView, through the bounded
+// observation admission, when ctx enables event recording. It sets no marker
+// and starts no span, so a recheck costs what HasInhibitor does.
+func (ih *Inhibitor) HoldsView(ctx context.Context, view *alert.Alert, source model.Fingerprint) bool {
+	return ih.holds(ctx, view.Labels, view, source)
+}
+
+func (ih *Inhibitor) holds(ctx context.Context, target model.LabelSet, view *alert.Alert, source model.Fingerprint) bool {
 	now := time.Now()
 	for _, r := range ih.rules {
 		if r.TargetMatchers.Matches(target) {
-			if _, ok := r.findEqual(target, r.SourceMatchers.Matches(target), now, &source); ok {
+			if fp, selected, ok := r.findEqualSelected(target, r.SourceMatchers.Matches(target), now, &source); ok {
+				if view != nil && ctx != nil {
+					ih.recorder.RecordInhibition(ctx, r.observation, selected, view, fp, source)
+				}
 				return true
 			}
 		}

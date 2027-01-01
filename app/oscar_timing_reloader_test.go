@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -320,6 +321,11 @@ func (fixturePermit) LocalValid() bool { return true }
 
 type terminalFixtureJournal struct {
 	v2.ActionJournal
+	// mu guards every field below except enterDirect, which the Enter closure
+	// returned by InspectOrdinary reads after release; it is assigned before
+	// Bind. inspectSource callbacks run under mu and must not re-enter the
+	// journal.
+	mu                                 sync.Mutex
 	projections                        map[*alert.Alert]v2.EpisodeProjection
 	covered                            string
 	coverageChecks                     int
@@ -337,6 +343,8 @@ type terminalFixtureJournal struct {
 
 func (*terminalFixtureJournal) RecipientKey() []byte { return []byte(strings.Repeat("r", 32)) }
 func (j *terminalFixtureJournal) InspectContact(_ context.Context, m *alert.Alert, p v2.EpisodeProjection, _ v2.DispatchTarget) (string, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if j.failInspectHost != "" && string(m.Labels["host"]) == j.failInspectHost {
 		j.failInspectHost = ""
 		return "", errors.New("temporary inspection failure")
@@ -352,6 +360,8 @@ func (j *terminalFixtureJournal) InspectContact(_ context.Context, m *alert.Aler
 }
 
 func (j *terminalFixtureJournal) InspectOrdinary(_ context.Context, s *alert.Alert) (*v2.EpisodeProjection, *v2.OrdinaryPass, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if j.inspectSource != nil {
 		if err := j.inspectSource(s); err != nil {
 			return nil, nil, err
@@ -377,11 +387,14 @@ func (j *terminalFixtureJournal) InspectOrdinary(_ context.Context, s *alert.Ale
 }
 
 func (j *terminalFixtureJournal) Project(_ context.Context, s *alert.Alert) (v2.EpisodeProjection, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.first = false
 	j.events = append(j.events, "enroll")
 	return j.projections[s], nil
 }
 
+// reservation must be called with j.mu held; both callers serialize it.
 func (j *terminalFixtureJournal) reservation(id string, ref v2.EpisodeRef, t v2.DispatchTarget) v2.ActionResultV1 {
 	j.reserved = append(j.reserved, ref.EpisodeID)
 	j.events = append(j.events, "reserve")
@@ -389,6 +402,8 @@ func (j *terminalFixtureJournal) reservation(id string, ref v2.EpisodeRef, t v2.
 }
 
 func (j *terminalFixtureJournal) ReserveTerminal(_ context.Context, m *alert.Alert, p v2.EpisodeProjection, t v2.DispatchTarget) (v2.ActionResultV1, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if j.failReserveAfterFirst && len(j.reserved) == 0 {
 		j.firstPermit = time.Now().Add(30 * time.Second)
 	}
@@ -403,6 +418,8 @@ func (j *terminalFixtureJournal) ReserveTerminal(_ context.Context, m *alert.Ale
 }
 
 func (j *terminalFixtureJournal) ReserveOrdinary(_ context.Context, id string, _ *alert.Alert, p v2.EpisodeProjection, t v2.DispatchTarget) (v2.ActionResultV1, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	ref := p.EpisodeRef
 	if ref.EpisodeID == j.covered {
 		j.coverageChecks++
@@ -412,6 +429,8 @@ func (j *terminalFixtureJournal) ReserveOrdinary(_ context.Context, id string, _
 }
 
 func (j *terminalFixtureJournal) Claim(_ context.Context, _, key string) (v2.Entry, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.claimed = append(j.claimed, key)
 	j.events = append(j.events, "claim")
 	for s, p := range j.projections {
@@ -423,6 +442,8 @@ func (j *terminalFixtureJournal) Claim(_ context.Context, _, key string) (v2.Ent
 }
 
 func (j *terminalFixtureJournal) Delivery(_ context.Context, s *alert.Alert, _, id string, e v2.Entry) (alert.NativeDeliveryV1, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if !e.ForMember(s) {
 		return alert.NativeDeliveryV1{}, actionHeld
 	}
@@ -432,6 +453,8 @@ func (j *terminalFixtureJournal) Delivery(_ context.Context, s *alert.Alert, _, 
 }
 
 func (j *terminalFixtureJournal) Settle(_ context.Context, e v2.Entry, outcome, _ string) (v2.ActionResultV1, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.settled = append(j.settled, outcome)
 	if outcome == "confirmed" {
 		for source, p := range j.projections {
@@ -444,6 +467,14 @@ func (j *terminalFixtureJournal) Settle(_ context.Context, e v2.Entry, outcome, 
 		}
 	}
 	return v2.ActionResultV1{}, nil
+}
+
+// settledSnapshot copies the settled outcomes under the lock; tests with a
+// live dispatcher must read it instead of j.settled.
+func (j *terminalFixtureJournal) settledSnapshot() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.settled)
 }
 
 func TestOscarActionTerminalNativePipeline(t *testing.T) {
@@ -922,6 +953,8 @@ type transportFixtureJournal struct {
 }
 
 func (j *transportFixtureJournal) Claim(_ context.Context, _, key string) (v2.Entry, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.claimed = append(j.claimed, key)
 	return j.permit, nil
 }
@@ -1060,7 +1093,7 @@ func TestOscarActionTelegramDiagnosticPreservesPublishedFloor(t *testing.T) {
 	require.Equal(t, notify.EncodingErrorReason, v.Reason())
 	require.Empty(t, delivered)
 	require.Empty(t, calls)
-	require.Equal(t, []string{"no_effect"}, j.settled)
+	require.Equal(t, []string{"no_effect"}, j.settledSnapshot())
 	require.Equal(t, model.LabelValue("critical"), actions.ReadView(s).Labels["severity"])
 }
 
@@ -1201,7 +1234,7 @@ func TestOscarActionIncidentResolvedTailThroughDispatcher(t *testing.T) {
 			}
 			if tracked {
 				require.Len(t, j.claimed, 2)
-				require.Equal(t, []string{"confirmed", "confirmed"}, j.settled)
+				require.Equal(t, []string{"confirmed", "confirmed"}, j.settledSnapshot())
 			}
 			require.Empty(t, seen)
 		})
@@ -1371,7 +1404,7 @@ func TestPersistentResolutionHoldPreservesProgressAndFiringRepeat(t *testing.T) 
 		require.Equal(t, stamps[1], unchanged)
 	}
 	require.True(t, stamps[len(stamps)-1].After(stamps[1]))
-	require.Equal(t, []string{"confirmed", "confirmed", "confirmed"}, j.settled)
+	require.Equal(t, []string{"confirmed", "confirmed", "confirmed"}, j.settledSnapshot())
 }
 
 type lastTransitionPermit struct {
@@ -1398,6 +1431,8 @@ func (j *lastTransitionJournal) Claim(context.Context, string, string) (v2.Entry
 	return j.permit, nil
 }
 func (j *lastTransitionJournal) Settle(_ context.Context, e v2.Entry, outcome, _ string) (v2.ActionResultV1, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.original = e
 	j.settled = append(j.settled, outcome)
 	return v2.ActionResultV1{}, nil

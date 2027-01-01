@@ -302,7 +302,7 @@ amtool template render --template.glob='/foo/bar/*.tmpl' --template.text='{{ tem
 
 ### Configuration
 
-`amtool` allows a configuration file to specify some options for convenience. The default configuration file paths are `$HOME/.config/amtool/config.yml` or `/etc/amtool/config.yml`
+`amtool` allows a configuration file to specify some options for convenience. The user configuration file is `amtool/config.yml` under the operating system's user configuration directory: `$HOME/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` (or `$HOME/.config` when unset) on other Unix systems, and `%APPDATA%` on Windows. On non-Windows systems, the system configuration file is `/etc/amtool/config.yml`, or `amtool/config.yml` under the first directory in `$XDG_CONFIG_DIRS` when set. On Windows it is `%ProgramData%\amtool\config.yml`.
 
 An example configuration file might look like the following:
 
@@ -423,3 +423,15 @@ Apache License 2.0, see [LICENSE](https://github.com/prometheus/alertmanager/blo
 [hub]: https://hub.docker.com/r/prom/alertmanager/
 [circleci]: https://circleci.com/gh/prometheus/alertmanager
 [quay]: https://quay.io/repository/prometheus/alertmanager
+
+## OSCAR webhook ordering
+
+For profiles using OSC-1575, install the OSC-1807 binary and matching OSCAR Compose
+together on every replica before enabling the receiver and pack. Default installations
+bind `webhook-order/v1` to the existing webhook ingress key. Conversion installations
+use the existing webhook receiver binding. Only signed order requests to the alerts
+endpoint may supply `__oscar_webhook_order_v1`. This visible annotation carries the
+profile digest, firing or clear kind and original sender time in Unix microseconds.
+Receipt fallbacks convey source membership only. Comparisons require the same profile
+and labels. No ordering guarantee exists after a clock reset or loss of evidence.
+Remove opted-in mappings and drain active episodes before rolling back the pair.

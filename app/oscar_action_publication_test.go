@@ -408,6 +408,8 @@ func silenceFixtureCohort(t *testing.T, a *App, registry *prometheus.Registry, l
 
 // Run normal setup (including provider replay, owner maintenance, graph dispatch,
 // signed webhook encoding and settlement). Only TCP dialing goes to the fixture.
+func TestAppQualificationCommissioned(t *testing.T) { exerciseCommissionedProvider(t, "qualification") }
+
 func TestOscarActionCommissioningThroughAppAndProvider(t *testing.T) {
 	exerciseCommissionedProvider(t, "firing")
 }
@@ -428,7 +430,8 @@ func TestOscarDirectCohortExcludedSettlementPreservesProviderOutcome(t *testing.
 
 func exerciseCommissionedProvider(t *testing.T, scenario string) {
 	t.Helper()
-	terminalGroup := scenario != "firing"
+	joint := scenario == "qualification"
+	terminalGroup := scenario != "firing" && !joint
 	excludedFailure := strings.HasPrefix(scenario, "direct settlement failure/")
 	rejected := scenario == "direct settlement failure/rejected"
 	shortPermit := scenario == "short individual permit" || excludedFailure
@@ -468,6 +471,7 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 		repeat                               time.Duration
 	}
 	contacts := map[string]fixtureContact{}
+	lookupRecords := map[string]map[string]any{}
 	pending := map[string]string{}
 	nextEligible := map[string]time.Time{}
 	confirmed := map[string]time.Time{}
@@ -664,6 +668,7 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 					pending[scope], tokens[id] = id, token
 					contacts[id] = fixtureContact{scope, key, delivery, receiver, terminal, time.Duration(target["repeat_interval_us"].(float64)) * time.Microsecond}
 					claims[delivery] = m["native_variant"].(map[string]any)["fingerprint"].(string)
+					lookupRecords[id] = map[string]any{"operation_id": id, "target_key": key, "state": "entered"}
 					reply["state"], reply["entry_token"], reply["target_key"], reply["target"] = "entered", token, key, target
 					reply["permit_expires_at"], reply["lease_expires_at"] = time.Now().Add(30*time.Second), leaseExpiry
 					if shortPermit && terminal && terminalCommands == 1 && n == 0 {
@@ -718,6 +723,8 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 						longSettled++
 					}
 				}
+				lookupRecords[id] = map[string]any{"operation_id": id, "target_key": c.targetKey, "state": outcome,
+					"evidence": m["receipt"].(map[string]any)["evidence"]}
 				if outcome != "unknown" {
 					delete(pending, c.scope)
 				}
@@ -729,12 +736,22 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 			response = ids
 		case "lookup-cohort":
 			ids := cmd["operation_ids"].([]any)
-			if !excludedFailure || len(ids) != 1 || ids[0] != shortID || shortID == "" || failedSettles != 1 {
-				t.Errorf("unexpected reconciliation lookup %v", ids)
+			if excludedFailure {
+				if len(ids) != 1 || ids[0] != shortID || shortID == "" || failedSettles != 1 {
+					t.Errorf("unexpected reconciliation lookup %v", ids)
+				}
+				failedLookups++
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
 			}
-			failedLookups++
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+			// Reload can cancel an admission before its reply; expose only the fixture's durable truth.
+			var err error
+			response, err = fixtureCohortLookup(ids, lookupRecords)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 		default:
 			t.Errorf("unexpected private command %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -830,6 +847,10 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 	registry := prometheus.NewRegistry()
 	opts.Registerer = registry
 	opts.ActionOwner.Enabled = true
+	if joint {
+		opts.Qualification = qualificationFixture(t)
+		opts.Qualification.PublisherKey = []byte(strings.Repeat("w", 32))
+	}
 	var provider *mem.Alerts
 	opts.ProbeHandler = func(p *mem.Alerts) http.Handler { provider = p; return http.NotFoundHandler() }
 	require.NoError(t, os.WriteFile(opts.ConfigFile, []byte(strings.Replace(yaml, "send_resolved: true", "send_resolved: false", 1)), 0600))
@@ -870,6 +891,28 @@ func exerciseCommissionedProvider(t *testing.T, scenario string) {
 	require.NoError(t, os.WriteFile(opts.ConfigFile, []byte(yaml), 0600))
 	require.NoError(t, instance.Reload())
 	require.Eventually(t, func() bool { return capability(instance) }, 5*time.Second, 50*time.Millisecond)
+	if joint {
+		h, ok := instance.QualificationHandlers()
+		require.True(t, ok)
+		private := httptest.NewTLSServer(h.Scoped)
+		defer private.Close()
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		sample := model.Alert{Labels: model.LabelSet{"type": "vmalert", "alertgroup": "infra", "alertname": "cpu", "host": "released", "severity": "warning"}, StartsAt: now, EndsAt: now.Add(5 * time.Minute)}
+		post := func() { require.Equal(t, 200, qualificationPost(h.Intake, opts.Qualification.Token, sample)) }
+		post()
+		require.Contains(t, qualificationPage(t, private.Client(), private.URL, opts.Qualification.ReadKey, 200), `"pending"`)
+		time.Sleep(3100 * time.Millisecond)
+		_, err := provider.Get(sample.Fingerprint())
+		require.Error(t, err)
+		require.True(t, capability(instance))
+		sample.EndsAt = sample.EndsAt.Add(time.Minute)
+		post()
+		stored, err := provider.Get(sample.Fingerprint())
+		require.NoError(t, err)
+		require.True(t, stored.StartsAt.Equal(now))
+		next("released", true)
+		return
+	}
 	send("tracked")
 	next("tracked", true)
 	require.Eventually(t, func() bool {
@@ -1309,4 +1352,57 @@ receivers:
 	require.Len(t, entries, 1)
 	require.Equal(t, stamp, entries[0].Timestamp.AsTime())
 	return members
+}
+
+// fixtureCohortLookup never reconstructs a token or claims an unrecorded admission succeeded.
+func fixtureCohortLookup(ids []any, records map[string]map[string]any) ([]map[string]any, error) {
+	rows := make([]map[string]any, 0, len(ids))
+	for _, value := range ids {
+		id, ok := value.(string)
+		parsed, err := uuid.Parse(id)
+		if !ok || err != nil || parsed.String() != id {
+			return nil, fmt.Errorf("invalid cohort lookup identity %v", value)
+		}
+		if row, exists := records[id]; exists {
+			rows = append(rows, row)
+		} else {
+			rows = append(rows, map[string]any{"operation_id": id, "state": "missing"})
+		}
+	}
+	return rows, nil
+}
+
+func TestFixtureCohortLookupPreservesAdmissionTruth(t *testing.T) {
+	known, missing := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", uuid.NewString()
+	records := map[string]map[string]any{known: {"operation_id": known, "target_key": strings.Repeat("a", 64), "state": "entered"}}
+	rows, err := fixtureCohortLookup([]any{missing, known}, records)
+	require.NoError(t, err)
+	require.Equal(t, []map[string]any{{"operation_id": missing, "state": "missing"}, records[known]}, rows)
+	require.NotContains(t, rows[1], "entry_token")
+	require.Len(t, records, 1)
+	records[known] = map[string]any{"operation_id": known, "target_key": strings.Repeat("a", 64), "state": "confirmed", "evidence": "accepted"}
+	rows, err = fixtureCohortLookup([]any{known}, records)
+	require.NoError(t, err)
+	require.Equal(t, records[known], rows[0])
+	for _, invalid := range []any{nil, 42, "not-an-operation-id", strings.ToUpper(known)} {
+		_, err := fixtureCohortLookup([]any{invalid}, records)
+		require.Error(t, err)
+	}
+}
+
+// No publication may proceed when recovery has temporarily paused the graph.
+func TestOscarPersistenceRecoveryPausedGraph(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	member := alert.New(model.Alert{Labels: model.LabelSet{"host": "one"}, StartsAt: now, EndsAt: now.Add(time.Hour)}, now, false)
+	recovery := &recoveryFixture{}
+	recovery.epoch.Store(1)
+	actions := &nativeActions{recovery: recovery}
+	for _, active := range []bool{true, false} {
+		entered := false
+		ok := actions.finalPublication(actions.snapshot(), []*alert.Alert{member}, []ordinaryContact{{}},
+			map[*alert.Alert]bool{member: active}, entryTransition{ctx: t.Context()}, func() { entered = true })
+		require.False(t, ok)
+		require.False(t, entered)
+	}
 }

@@ -53,6 +53,12 @@ const (
 // fields default to their zero value (which generally matches the kingpin
 // flag default).
 type Options struct {
+	// Qualification enrolls an externally fenced private VMAlert source. Nil
+	// leaves ordinary startup unchanged. Callbacks must honor cancellation
+	// and remain valid until runtime drain, even if Stop times out.
+	Qualification         *api.QualificationConfig
+	QualificationListener *QualificationListener
+
 	ActionOwner                                             api.ActionOwnerConfig
 	ManagedOwnerScheme, ManagedOwnerCA, ManagedOwnerKeyFile string
 	// Storage and lifecycle.
@@ -69,23 +75,28 @@ type Options struct {
 	DispatchStartDelay          time.Duration
 
 	// Web server.
-	WebConfig                  *web.FlagConfig
-	ExternalURL                string
-	RoutePrefix                string
-	CORSHandler                func(http.Handler) http.Handler
-	GetConcurrency             int
-	HTTPTimeout                time.Duration
-	ConnectUnaryConcurrency    int
-	ConnectStreamConcurrency   int
-	ConnectUnaryTimeout        time.Duration
-	ConnectStreamIdleTimeout   time.Duration
-	ConnectStreamLifetime      time.Duration
-	ConnectReadMaxBytes        int
-	ConnectSendMaxBytes        int
-	ConnectMaxRequestBodyBytes int64
-	SilenceMutationKey         []byte
-	ConversionAdmissionKeys    map[string][]byte
-	ConversionCallbackKey      []byte
+	WebConfig                    *web.FlagConfig
+	ExternalURL                  string
+	RoutePrefix                  string
+	CORSHandler                  func(http.Handler) http.Handler
+	GetConcurrency               int
+	HTTPTimeout                  time.Duration
+	ConnectUnaryConcurrency      int
+	ConnectStreamConcurrency     int
+	ConnectUnaryTimeout          time.Duration
+	ConnectStreamIdleTimeout     time.Duration
+	ConnectStreamLifetime        time.Duration
+	ConnectReadMaxBytes          int
+	ConnectSendMaxBytes          int
+	ConnectMaxRequestBodyBytes   int64
+	SilenceMutationKey           []byte
+	InhibitionKey                []byte
+	PersistenceKey               []byte
+	InhibitionObservations       bool
+	InhibitionObservationURL     string
+	InhibitionObservationKeyFile string
+	ConversionAdmissionKeys      map[string][]byte
+	ConversionCallbackKey        []byte
 
 	// Cluster.
 	ClusterBindAddr        string

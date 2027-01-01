@@ -202,7 +202,8 @@ func (a *Alert) NotificationCopy(now time.Time) *Alert {
 	copy := *a
 	copy.providerSource = a.ProviderSource()
 	if !a.ResolvedAt(now) {
-		copy.EndsAt = time.Time{}
+		// Keep the raw occurrence end for inhibition observations.
+		copy.ClearNotificationEnd()
 	}
 	return &copy
 }

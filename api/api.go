@@ -66,6 +66,10 @@ type Options struct {
 	ManagedOwnerScheme, ManagedOwnerCA, ManagedOwnerKeyFile string
 	// SilenceMutationKey enables OSCAR's native silence-write guard when set.
 	SilenceMutationKey      []byte
+	InhibitionKey           []byte
+	PersistenceKey          []byte
+	PersistenceDir          string
+	ManagedInhibition       *config.Coordinator
 	ConversionAdmissionKeys map[string][]byte
 	ConversionCallbackKey   []byte
 	// Alerts to be used by the API. Mandatory.
@@ -216,12 +220,18 @@ func NewWithActionDialer(opts Options, dial apiv2.ActionDialer) (*API, error) {
 		return nil, err
 	}
 	v2.InstallConversionAdmission(opts.ConversionAdmissionKeys, opts.ConversionCallbackKey)
+	if err := v2.ConfigurePersistence(opts.ManagedInhibition, opts.PersistenceDir, opts.PersistenceKey, opts.InhibitionKey, opts.SilenceMutationKey, opts.ConversionCallbackKey); err != nil {
+		return nil, err
+	}
 	if err := v2.InstallManagedOwner(opts.ManagedOwnerScheme, opts.ManagedOwnerCA, opts.ManagedOwnerKeyFile, opts.ConversionAdmissionKeys, opts.ConversionCallbackKey); err != nil {
 		return nil, err
 	}
 	if err := v2.InstallActionOwner(opts.ActionOwner, dial); err != nil {
 		return nil, err
 	}
+	// Conversion installation rebuilds its wrapper from the base handler. Mount
+	// the managed API last so it wraps every OSCAR guard and stays reachable.
+	v2.ConfigureManagedInhibition(opts.ManagedInhibition, opts.InhibitionKey)
 	connect := apiconnect.NewAPI(effective.connect)
 
 	requestsInFlight := prometheus.NewGauge(prometheus.GaugeOpts{
@@ -308,18 +318,11 @@ func (api *API) Register(r *route.Router, routePrefix string) *http.ServeMux {
 		connectWebHandler = api.corsHandler(connectWebHandler)
 	}
 
-	mux.Handle(
-		apiPrefix+"/api/v2/",
-		api.instrumentHandler(
-			apiPrefix,
-			api.limitHandler(
-				http.StripPrefix(
-					apiPrefix,
-					v2Handler,
-				),
-			),
-		),
-	)
+	v2Handler = api.limitHandler(v2Handler)
+	if api.timeout > 0 {
+		v2Handler = apiv2.WithScopedPageReadDeadline(v2Handler)
+	}
+	mux.Handle(apiPrefix+"/api/v2/", api.instrumentHandler(apiPrefix, http.StripPrefix(apiPrefix, v2Handler)))
 
 	// Connect and gRPC-Web procedures are fully-qualified and carry their own
 	// service version (e.g. /status.v3alpha.StatusService/GetStatus), so mount them
@@ -485,4 +488,22 @@ func (api *API) instrumentConnectHandler(mountPrefix string, procedures []string
 			otelhttp.NewHandler(h, label),
 		).ServeHTTP(w, r)
 	})
+}
+
+// ValidatePersistenceConfig checks pending and active policies before a receiver reload.
+func (api *API) ValidatePersistenceConfig(cfg *config.Config) error {
+	if api == nil || api.v2 == nil {
+		return nil
+	}
+	return api.v2.ValidatePersistenceConfig(cfg)
+}
+
+// QualificationConfig is supplied by a trusted embedded Alertmanager host.
+type QualificationConfig = apiv2.QualificationConfig
+type QualificationRuntime = apiv2.QualificationRuntime
+
+// StartQualification must run before serving requests. Its private handlers
+// are intentionally absent from Register and the public listener.
+func (api *API) StartQualification(ctx context.Context, c QualificationConfig) (*QualificationRuntime, error) {
+	return api.v2.StartQualification(ctx, c)
 }

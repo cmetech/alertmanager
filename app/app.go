@@ -19,6 +19,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -55,6 +56,9 @@ import (
 func New(opts Options) (*App, error) { return newWithActionDialer(opts, nil) }
 
 func newWithActionDialer(opts Options, dial api.ActionDialer) (*App, error) {
+	if err := opts.prepareQualification(); err != nil {
+		return nil, err
+	}
 	a := &App{
 		opts:      opts,
 		serveErrc: make(chan error, 1),
@@ -94,7 +98,7 @@ func configureNativeActions(opts Options, read func(string, string, func(*alert.
 //
 // The deferred Stop also ensures cleanup runs on panic, matching the
 // implicit panic-safety of the original defer-based implementation.
-func Run(ctx context.Context, opts Options) error {
+func Run(ctx context.Context, opts Options) (runErr error) {
 	a, err := New(opts)
 	if err != nil {
 		return err
@@ -102,8 +106,12 @@ func Run(ctx context.Context, opts Options) error {
 	// Stop applies its own shutdownTimeout, so a background context is
 	// sufficient here; passing a competing deadline would only confuse
 	// which timeout actually governs the drain.
-	defer func() { _ = a.Stop(context.Background()) }()
-	if err := a.Start(); err != nil {
+	defer func() {
+		if stopErr := a.Stop(context.Background()); opts.Qualification != nil && stopErr != nil {
+			runErr = errors.Join(runErr, stopErr)
+		}
+	}()
+	if err := a.start(ctx); err != nil {
 		return err
 	}
 	return a.serveLoop(ctx)
@@ -121,8 +129,9 @@ func Run(ctx context.Context, opts Options) error {
 // teardown also runs on panic. An App is single-use: calling Start more
 // than once is an error.
 type App struct {
-	opts   Options
-	logger *slog.Logger
+	qualification qualificationHost
+	opts          Options
+	logger        *slog.Logger
 
 	// Lifecycle dependencies retained for use by Start, Reload, and Stop.
 	coordinator *config.Coordinator
@@ -279,17 +288,29 @@ func (a *App) setup(dial api.ActionDialer) error {
 
 	hostname, _ := os.Hostname()
 	var eventRec eventrecorder.Recorder
-	if ff.EnableEventRecorder() {
-		eventRec = eventrecorder.NewRecorderFromConfig(initialConf.EventRecorder, hostname, logger.With("component", "eventrecorder"), reg)
+	recorderConfig := initialConf.EventRecorder
+	if !ff.EnableEventRecorder() {
+		recorderConfig = eventrecorder.Config{}
 	}
+	recorderConfig, observationErr := eventrecorder.FixedObservationConfig(recorderConfig, eventrecorder.ObservationOptions{Enabled: opts.InhibitionObservations, URL: opts.InhibitionObservationURL, KeyFile: opts.InhibitionObservationKeyFile})
+	if observationErr != nil {
+		logger.Error("Inhibition observation sink unavailable", "err", observationErr)
+	}
+	if c := opts.Qualification; c != nil && (recorderConfig.UsesObservationKey(c.Token) || recorderConfig.UsesObservationKey(string(c.PublisherKey)) || recorderConfig.UsesObservationKey(string(c.ReadKey))) {
+		return errors.New("qualification observation credential reused")
+	}
+	if ff.EnableEventRecorder() || opts.InhibitionObservations {
+		eventRec = eventrecorder.NewRecorderFromConfig(recorderConfig, hostname, logger.With("component", "eventrecorder"), reg)
+	}
+	eventRec.SetObservationOptions(opts.InhibitionObservations, opts.InhibitionObservations && observationErr == nil)
 	a.onStop("event recorder", eventRec.Close)
 
 	recordCtx := eventrecorder.WithEventRecording(context.Background())
-	eventRec.RecordEvent(recordCtx, func() eventrecorder.EventData {
+	eventRec.RecordTypedEvent(recordCtx, "alertmanager_startup_event", func() eventrecorder.EventData {
 		return eventrecorder.NewAlertmanagerStartupEvent(version.Version, version.BuildContext())
 	})
 	a.onStop("shutdown event", func() error {
-		eventRec.RecordEvent(recordCtx, func() eventrecorder.EventData {
+		eventRec.RecordTypedEvent(recordCtx, "alertmanager_shutdown_event", func() eventrecorder.EventData {
 			return eventrecorder.NewAlertmanagerShutdownEvent()
 		})
 		return nil
@@ -402,6 +423,23 @@ func (a *App) setup(dial api.ActionDialer) error {
 		clusterPeer = peer
 	}
 
+	configLogger := logger.With("component", "configuration")
+	configCoordinator := config.NewCoordinator(
+		opts.ConfigFile,
+		reg,
+		configLogger,
+	)
+	a.coordinator = configCoordinator
+	configCoordinator.ConfigureObservations(eventRec, recorderConfig, opts.InhibitionObservations && !ff.EnableEventRecorder())
+	managedPath := filepath.Join(opts.DataDir, "oscar-inhibition.json")
+	if len(opts.InhibitionKey) > 0 {
+		if err := configCoordinator.EnableManagedInhibition(managedPath, amInstanceID()); err != nil {
+			return err
+		}
+	} else if n, err := config.StoredManagedInhibitionRules(managedPath); n > 0 || err != nil {
+		// Disabled: base rules only; the stored overlay is kept for re-enabling.
+		configLogger.Warn("OSCAR-managed inhibition is not enabled; ignoring stored OSCAR-managed inhibit rules", "rules", n, "path", managedPath, "err", err)
+	}
 	actionOwner, actions := configureNativeActions(opts, alerts.ReadActionSource, logger)
 	if actions != nil {
 		alerts.SetGCRetain(actions.keepResolved)
@@ -423,6 +461,10 @@ func (a *App) setup(dial api.ActionDialer) error {
 		ConnectSendMaxBytes:        opts.ConnectSendMaxBytes,
 		ConnectMaxRequestBodyBytes: opts.ConnectMaxRequestBodyBytes,
 		SilenceMutationKey:         opts.SilenceMutationKey,
+		InhibitionKey:              opts.InhibitionKey,
+		PersistenceKey:             opts.PersistenceKey,
+		PersistenceDir:             opts.DataDir,
+		ManagedInhibition:          configCoordinator,
 		ActionOwner:                actionOwner,
 		ManagedOwnerScheme:         opts.ManagedOwnerScheme,
 		ManagedOwnerCA:             opts.ManagedOwnerCA, ManagedOwnerKeyFile: opts.ManagedOwnerKeyFile,
@@ -436,6 +478,10 @@ func (a *App) setup(dial api.ActionDialer) error {
 	}, dial)
 	if err != nil {
 		return fmt.Errorf("failed to create API: %w", err)
+	}
+
+	if opts.Qualification != nil {
+		a.qualification.api = apih
 	}
 
 	// Bind listeners up front so that Addr/Addrs report concrete bound
@@ -483,14 +529,6 @@ func (a *App) setup(dial api.ActionDialer) error {
 		tracingManager.Stop()
 		return nil
 	})
-
-	configLogger := logger.With("component", "configuration")
-	configCoordinator := config.NewCoordinator(
-		opts.ConfigFile,
-		reg,
-		configLogger,
-	)
-	a.coordinator = configCoordinator
 
 	// The reloader owns the config-scoped subgraph (templates, routes,
 	// receivers, pipeline, inhibitor, dispatcher). It rebuilds and swaps
@@ -581,5 +619,13 @@ func (a *App) setup(dial api.ActionDialer) error {
 		a.servers = append(a.servers, newServer())
 	}
 
-	return nil
+	return a.setupQualificationListener(opts.QualificationListener)
+}
+
+func amInstanceID() string {
+	name, err := os.Hostname()
+	if err != nil {
+		return "unknown"
+	}
+	return name
 }

@@ -436,7 +436,7 @@ func (g *actionGraph) matchContacts(ctx context.Context, source, member *alert.A
 		if !available {
 			return nil, nil
 		}
-		if g.inhibitor.MutesSource(ctx, m.LabelSet(), source.Fingerprint()) || g.silencer.Mutes(ctx, m.LabelSet()) {
+		if g.inhibitor.MutesView(ctx, m, source.Fingerprint()) || g.silencer.Mutes(ctx, m.LabelSet()) {
 			return nil, nil
 		}
 	}
@@ -487,7 +487,7 @@ func (g *actionGraph) matchContacts(ctx context.Context, source, member *alert.A
 		return nil, actionHeld
 	}
 	for _, m := range labels {
-		if g.inhibitor.HasInhibitor(m.Labels, source.Fingerprint()) {
+		if g.inhibitor.HoldsView(ctx, m, source.Fingerprint()) {
 			return nil, nil
 		}
 	}
@@ -686,7 +686,10 @@ func (a *nativeActions) prepare(ctx context.Context, g *actionGraph, receiver, n
 		if c.p.State != "firing" {
 			source := m.ProviderSource()
 			terminal := c.p.State == "resolved" || source.Resolved() || source.ManagedReceiver && source.ManagedOperationKind == "clear"
-			if !resume && (terminal && !groupDue || !terminal && !subsetDue) {
+			// An escalation reaches the receiver itself and moves the alert to another group, whose log may not hold it.
+			// Always send its resolve; OSCAR admits one per receiver and episode (OSC-1403).
+			raised := c.p.State == "resolved" && c.p.SeverityRevision > 0 && unacknowledged(m)
+			if !resume && !raised && (terminal && !groupDue || !terminal && !subsetDue) {
 				delete(contacts, m)
 				continue
 			}
