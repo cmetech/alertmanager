@@ -147,7 +147,7 @@ func (a *Alert) LabelSet() labelset.LabelSet {
 }
 
 // clearSkew bounds how far the clock of a sender that clears an alert may be
-// ahead. An end later than that is one that runs out, not a clear. shortcut: a
+// ahead. An end later than that is one that runs out, not a clear. Shortcut: a
 // sender whose open alerts end within 5s of each report looks cleared between
 // two reports; vmalert does that only when it evaluates a rule every 1.25s.
 const clearSkew = 5 * time.Second

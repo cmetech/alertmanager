@@ -43,7 +43,7 @@ const alertChannelLength = 200
 var tracer = tracing.NewTracer("github.com/prometheus/alertmanager/provider/mem")
 
 // collectedKept is how long after its end a collected alert can still be told
-// from a new one. shortcut: a return is missed when a group interval is longer;
+// from a new one. Shortcut: a return is missed when a group interval is longer;
 // OSCAR delivers 30s and 5m.
 const collectedKept = 5 * time.Minute
 
