@@ -117,6 +117,15 @@ func TestManagedAlertReturnedAt(t *testing.T) {
 	back := managedFixture(1, "problem")
 	back.StartsAt = time.Now()
 	require.True(t, apply(4, back).ReturnedAt.Equal(back.StartsAt))
+
+	// Garbage collection between the retirement and the return.
+	require.Zero(t, apply(5, managedFixture(3, "problem")).ReturnedAt)
+	p.gc()
+	_, err := p.Get(back.Fingerprint())
+	require.Error(t, err)
+	once := managedFixture(1, "problem")
+	once.StartsAt = time.Now()
+	require.True(t, apply(6, once).ReturnedAt.Equal(once.StartsAt))
 }
 
 // The sender's order decides here before the intervals are compared.

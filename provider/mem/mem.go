@@ -42,6 +42,11 @@ const alertChannelLength = 200
 
 var tracer = tracing.NewTracer("github.com/prometheus/alertmanager/provider/mem")
 
+// collectedKept is how long after its end a collected alert can still be told
+// from a new one. shortcut: a return is missed when a group interval is longer;
+// OSCAR delivers 30s and 5m.
+const collectedKept = 5 * time.Minute
+
 // Alerts gives access to a set of alerts. All methods are goroutine-safe.
 type Alerts struct {
 	cancel    context.CancelFunc
@@ -387,7 +392,7 @@ func (a *Alerts) gcAlerts() []*alert.Alert {
 	a.collected = make(map[model.Fingerprint]*alert.Alert)
 	for _, old := range deleted {
 		fp := old.Fingerprint()
-		if start.Sub(old.EndsAt) < 5*time.Minute {
+		if start.Sub(old.EndsAt) < collectedKept {
 			a.collected[fp] = old
 		}
 		owner := a.owners[fp]
