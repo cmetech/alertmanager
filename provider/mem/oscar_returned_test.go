@@ -4,6 +4,8 @@
 package mem
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,4 +88,25 @@ func TestManagedAlertReturnedAt(t *testing.T) {
 	back := managedFixture(1, "problem")
 	back.StartsAt = time.Now()
 	require.True(t, apply(4, back).ReturnedAt.Equal(back.StartsAt))
+}
+
+// The sender's order decides here before the intervals are compared.
+func TestOrderedWebhookReturnedAt(t *testing.T) {
+	t.Parallel()
+	p, err := NewAlerts(t.Context(), time.Hour, 0, nil, promslog.NewNopLogger(), eventrecorder.NopRecorder(), prometheus.NewRegistry(), nil)
+	require.NoError(t, err)
+	defer p.Close()
+	now := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+	put := func(kind string, sent, start, end time.Time) *alert.Alert {
+		order := model.LabelValue("v1:" + strings.Repeat("a", 64) + ":" + kind + ":" + strconv.FormatInt(sent.UnixMicro(), 10))
+		s := alert.New(model.Alert{Labels: model.LabelSet{"alertname": "A"}, Annotations: model.LabelSet{alert.WebhookOrder: order}, StartsAt: start, EndsAt: end}, sent, false)
+		require.NoError(t, p.Put(t.Context(), s))
+		s, err := p.Get(s.Fingerprint())
+		require.NoError(t, err)
+		return s
+	}
+	cleared, back := now.Add(10*time.Second), now.Add(15*time.Second)
+	require.Zero(t, put("f", now, now, now.Add(time.Hour)).ReturnedAt)
+	require.Zero(t, put("c", cleared, now, cleared).ReturnedAt)
+	require.True(t, put("f", back, back, now.Add(time.Hour)).ReturnedAt.Equal(back))
 }
