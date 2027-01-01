@@ -16,6 +16,7 @@ package notify
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -234,5 +235,36 @@ func BenchmarkReturnedAcknowledged(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// BenchmarkReturnedReported is one flush through an action reader that reports every member:
+// each has returned since the last flush, is found not acknowledged, and is accepted and logged.
+func BenchmarkReturnedReported(b *testing.B) {
+	t0 := time.Now().Add(-time.Minute)
+	for _, size := range []int{100, 1000} {
+		b.Run(fmt.Sprintf("alerts=%d", size), func(b *testing.B) {
+			f := newReturnedFlush(b)
+			alerts := make([]*alert.Alert, size)
+			for i := range alerts {
+				alerts[i] = returnedMember(fmt.Sprint(i), t0, time.Time{})
+			}
+			_, accept := f.due(b, "a", alerts...)
+			accept()
+			f.ctx = WithOrdinaryReader(f.ctx, func(ctx context.Context, _, _ string, _ int, members []*alert.Alert, _ func([]*alert.Alert) bool) (OrdinaryBatch, error) {
+				ack, _, _ := OrdinaryLogBaseline(ctx)
+				out := slices.DeleteFunc(slices.Clone(members), ack)
+				return OrdinaryBatch{Members: out, LogMembers: func() ([]*alert.Alert, error) { return out, nil }}, nil
+			})
+			b.ReportAllocs()
+			for n := time.Duration(1); b.Loop(); n++ {
+				for _, a := range alerts {
+					a.ReturnedAt = t0.Add(n)
+				}
+				sent, tell := f.due(b, "a", alerts...)
+				require.Len(b, sent, size)
+				tell()
+			}
+		})
 	}
 }
