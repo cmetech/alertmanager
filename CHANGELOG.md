@@ -1,3 +1,44 @@
+## Unreleased — Preserve webhook order when clocks differ (OSC-1807)
+
+- Opted-in profiles keep original sender times for ordering even when display times are capped at receipt. An old clear can no longer close a newer active alarm with matching sender evidence.
+- Deploy the native OSC-1807 image with the OSC-1575 Compose and receiver changes before enabling these mappings. Older native images reject the new ingress binding. No database migration is required.
+
+## Unreleased — A refused handoff file no longer blocks new alerts (OSC-1653)
+
+- Fixed: after a restart, one leftover `persistence-<receipt>.json` file that the owner refuses stopped the replay, and
+  every new alert was answered with 500 until somebody removed the file. The file is now moved to `refused/` in the storage
+  directory after its second refusal, with an error in the log, and the other files are replayed.
+- Fixed: a leftover file that the owner answers with an error of its own, such as 503, stopped the replay although the
+  owner was available. If the owner accepts another request right after it, the file stays and is tried again, only its
+  alert waits, and the other files are replayed.
+- Fixed: alerts that arrived during the replay could keep admission closed for as long as they kept arriving.
+- Fixed: a leftover file that the owner accepts also stopped the replay when the alert had changed in the meantime, for
+  example when its end time had passed or it had fired again.
+- Fixed: after a restart, a clear that arrived before the leftover files were read could get 200 and be lost. Until then, a
+  clear without a known History receipt now gets 500 like a new firing alert, and the sender repeats it.
+- Fixed: an alert that repeated faster than one scan of the leftover files kept getting 500, and its actions stayed held,
+  although the owner was available again.
+- Fixed: after a short failure of the owner, intake stayed closed until all leftover files had been read again. After the
+  first complete scan of a process, it now opens as soon as the owner answers under the same term.
+- Fixed: an alert whose later state waited in a file stayed refused until the next complete scan ended, also after that
+  state had been delivered. It is now released with its last file, but not before the first complete scan (OSC-1684).
+- Changed: the log line for a stopped replay names the file.
+- Unchanged: while the owner cannot be reached or another process holds the term, all files stay and are tried again.
+- No configuration change. Rollback: settle outstanding receipts first, as before any downgrade. The previous image
+  ignores `refused/`, and a new refused file blocks it again.
+
+## Unreleased — Fast VMAlert checks reach persistence (OSC-1648)
+
+- Fixed an HTTP 503 response that prevented alarms evaluated every five seconds from entering a wait. The shared notifier now accepts fresh short-lived updates and remembers overlapping refreshes across restarts.
+
+## Unreleased — An escalated alert closes when its source clears it (OSC-1403)
+
+- Fixed: an escalation reaches the receiver itself and moves the alert to the notification group of its new
+  severity. That group's log may not hold the alert, so deduplication dropped its clear as never notified. The
+  clear of an escalated alert is now always sent. OSCAR admits one clear per receiver and episode.
+- Needs the OSCAR change of the same issue, which keeps the raised severity on a closed episode. Install both
+  together: with only the OSCAR change, clears of escalated alerts are lost.
+
 ## Unreleased — An identical re-send after a closure opens the next generation (OSC-637)
 
 - Fixed: when an ordinary alert closed because no update arrived in time (the resolve timeout, or a sender's
@@ -24,6 +65,11 @@
 - Changed: a group whose first flush delivers only some tracked members now records them and starts
   the repeat clock, instead of recording nothing.
 - No wire, configuration or journal change. Rollback: the previous native image.
+
+## Unreleased — Test fixture journal synchronized for the race detector (OSC-391)
+
+- Fixed: a data race in a native-action test fixture (`terminalFixtureJournal` in `app/oscar_timing_reloader_test.go`) that failed several `app` tests under `go test -race` on Linux. The fixture now guards its state with a mutex; test code only, with no production code, expected value or skip changed.
+- Verified in a `golang:1.27` Linux container: `./app/` without the four commissioning tests, and those four with their own time budget, run with no race warning. The issue's literal command `go test -race -count=3 ./app/` still exits on the default ten-minute package timeout inside a commissioning test; that timeout is older than this change and is tracked separately (OSC-518).
 
 ## Unreleased — Show alerts held for reconciliation and log routine holds at debug level (OSC-403)
 

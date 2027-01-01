@@ -250,6 +250,9 @@ func init() {
             "$ref": "#/parameters/oscarActionSignature"
           },
           {
+            "$ref": "#/parameters/oscarActionScope"
+          },
+          {
             "type": "string",
             "description": "Signed recovery directive required only for a freshly fenced policy recovery submission.",
             "name": "X-Oscar-Action-Recovery",
@@ -304,6 +307,75 @@ func init() {
         }
       }
     },
+    "/oscar/actions/contact-check": {
+      "post": {
+        "description": "Private owner check for one frozen human worker contact. Performs no admission or settlement.",
+        "tags": [
+          "alert"
+        ],
+        "operationId": "checkOscarActionContact",
+        "parameters": [
+          {
+            "$ref": "#/parameters/oscarActionSender"
+          },
+          {
+            "$ref": "#/parameters/oscarActionKeyId"
+          },
+          {
+            "$ref": "#/parameters/oscarActionTime"
+          },
+          {
+            "$ref": "#/parameters/oscarActionSubject"
+          },
+          {
+            "$ref": "#/parameters/oscarActionGrant"
+          },
+          {
+            "$ref": "#/parameters/oscarActionSignature"
+          },
+          {
+            "$ref": "#/parameters/oscarActionScope"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarContactCheck"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact authorized request bytes including fresh nonce",
+            "schema": {
+              "$ref": "#/definitions/oscarContactCheck"
+            },
+            "headers": {
+              "X-Oscar-Contact-Response": {
+                "type": "string",
+                "description": "Operator HMAC over purpose, request signature and exact response digest"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid contact binding"
+          },
+          "401": {
+            "description": "Invalid action assertion"
+          },
+          "403": {
+            "description": "Contact permission denied"
+          },
+          "409": {
+            "description": "Changed or unavailable contact"
+          },
+          "503": {
+            "description": "Native authority unavailable"
+          }
+        }
+      }
+    },
     "/oscar/actions/eligibility": {
       "post": {
         "description": "Evaluate current eligibility without issuing a permit. Requires an exact-body Middleware action assertion.",
@@ -329,6 +401,9 @@ func init() {
           },
           {
             "$ref": "#/parameters/oscarActionSignature"
+          },
+          {
+            "$ref": "#/parameters/oscarActionScope"
           },
           {
             "name": "body",
@@ -398,6 +473,9 @@ func init() {
           },
           {
             "$ref": "#/parameters/oscarActionSignature"
+          },
+          {
+            "$ref": "#/parameters/oscarActionScope"
           },
           {
             "type": "string",
@@ -503,6 +581,12 @@ func init() {
           },
           {
             "type": "string",
+            "description": "Comma-separated intersection of silenced, inhibited, persistence and unknown.",
+            "name": "delivery_controls",
+            "in": "query"
+          },
+          {
+            "type": "string",
             "name": "grid_filter",
             "in": "query"
           },
@@ -536,6 +620,278 @@ func init() {
           },
           "500": {
             "$ref": "#/responses/InternalServerError"
+          }
+        }
+      }
+    },
+    "/oscar/alerts/scoped-page": {
+      "post": {
+        "description": "Read a native page under an operator-signed authority. See docs/alerts_api.md for the HMAC transcript and limits.",
+        "tags": [
+          "alert"
+        ],
+        "operationId": "getOscarScopedAlertsPage",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "operator",
+            "name": "X-Oscar-Read-Sender",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "v1",
+            "name": "X-Oscar-Read-Key-Id",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Unix timestamp in seconds",
+            "name": "X-Oscar-Read-Time",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Unpadded base64url of the acting operator ID",
+            "name": "X-Oscar-Read-Subject",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "read:alerts",
+            "name": "X-Oscar-Read-Grant",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Hex HMAC-SHA256 over the scoped read transcript",
+            "name": "X-Oscar-Read-Signature",
+            "in": "header",
+            "required": true
+          },
+          {
+            "name": "request",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarScopedPageRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized native page with contract version 2",
+            "schema": {
+              "$ref": "#/definitions/oscarAlertPage"
+            },
+            "headers": {
+              "X-Oscar-Scoped-Page-Version": {
+                "type": "string",
+                "description": "Signed scope contract version 1"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid envelope, policy or paging parameters"
+          },
+          "401": {
+            "description": "Invalid read assertion or operator key unavailable"
+          },
+          "405": {
+            "description": "Method must be POST"
+          },
+          "408": {
+            "description": "Request body read deadline expired"
+          },
+          "413": {
+            "description": "Body exceeds the read limit"
+          },
+          "500": {
+            "$ref": "#/responses/InternalServerError"
+          },
+          "503": {
+            "description": "Overall request timeout expired, concurrent read limit reached, or transport read deadline unavailable"
+          }
+        }
+      }
+    },
+    "/oscar/inhibition/rules": {
+      "put": {
+        "description": "Replace the whole managed set. Errors may follow activation; inspect status and reconcile. Same-content retries repair durability without activating components.",
+        "tags": [
+          "oscarInhibition"
+        ],
+        "operationId": "putOscarInhibitionRules",
+        "parameters": [
+          {
+            "$ref": "#/parameters/oscarInhibitionKey"
+          },
+          {
+            "type": "string",
+            "name": "If-Match",
+            "in": "header",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionSet"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active and durable confirmation",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionStatus"
+            },
+            "headers": {
+              "ETag": {
+                "type": "string"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid authored rules",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "403": {
+            "description": "Invalid or missing service credential",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "409": {
+            "description": "Reserved name conflict in base configuration",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "412": {
+            "description": "Stale ETag; re-read native and SQL state",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "413": {
+            "description": "Request exceeds byte limit",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "422": {
+            "description": "Runtime activation failed",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "428": {
+            "description": "If-Match required",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "503": {
+            "description": "Persistence unconfirmed or coordinator unavailable",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          }
+        }
+      }
+    },
+    "/oscar/inhibition/status": {
+      "get": {
+        "description": "Internal managed inhibition status; requires the dedicated service credential.",
+        "tags": [
+          "oscarInhibition"
+        ],
+        "operationId": "getOscarInhibitionStatus",
+        "parameters": [
+          {
+            "$ref": "#/parameters/oscarInhibitionKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active and durable state are reported separately. ETag is the concurrency authority.",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionStatus"
+            },
+            "headers": {
+              "ETag": {
+                "type": "string"
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid or missing service credential",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "503": {
+            "description": "Managed coordinator unavailable",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          }
+        }
+      }
+    },
+    "/oscar/inhibition/validate": {
+      "post": {
+        "description": "Validate and canonicalize a complete structured managed set without side effects.",
+        "tags": [
+          "oscarInhibition"
+        ],
+        "operationId": "validateOscarInhibition",
+        "parameters": [
+          {
+            "$ref": "#/parameters/oscarInhibitionKey"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionSet"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Canonical definition and semantic digest",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionValidation"
+            }
+          },
+          "400": {
+            "description": "Invalid authored rules",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "403": {
+            "description": "Invalid or missing service credential",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "413": {
+            "description": "Request exceeds byte limit",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
           }
         }
       }
@@ -921,6 +1277,10 @@ func init() {
             "startsAt": {
               "type": "string",
               "format": "date-time"
+            },
+            "startsAtRaw": {
+              "description": "Exact UTC RFC3339Nano native occurrence start; startsAt retains its existing millisecond serialization.",
+              "type": "string"
             },
             "status": {
               "$ref": "#/definitions/alertStatus"
@@ -1366,6 +1726,13 @@ func init() {
           "type": "integer",
           "format": "int64"
         },
+        "delivery_controls_by_fingerprint": {
+          "description": "Independent silenced, inhibited and unknown flags, pending actions and server_time for each selected fingerprint.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/oscarDeliveryControls"
+          }
+        },
         "records": {
           "$ref": "#/definitions/gettableAlerts"
         },
@@ -1439,6 +1806,77 @@ func init() {
         }
       }
     },
+    "oscarContactCheck": {
+      "type": "object",
+      "required": [
+        "nonce",
+        "operation_id",
+        "command_digest",
+        "episode_ref",
+        "severity_revision",
+        "target_key",
+        "effect_digest"
+      ],
+      "properties": {
+        "command_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "effect_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "episode_ref": {
+          "$ref": "#/definitions/oscarEpisodeRef"
+        },
+        "nonce": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "severity_revision": {
+          "type": "integer"
+        },
+        "target_key": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "oscarDeliveryControls": {
+      "type": "object",
+      "required": [
+        "silenced",
+        "inhibited",
+        "unknown",
+        "server_time",
+        "pending"
+      ],
+      "properties": {
+        "inhibited": {
+          "type": "boolean"
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarPendingAction"
+          }
+        },
+        "server_time": {
+          "type": "string"
+        },
+        "silenced": {
+          "type": "boolean"
+        },
+        "unknown": {
+          "type": "boolean"
+        }
+      }
+    },
     "oscarDispatchTarget": {
       "type": "object",
       "required": [
@@ -1501,6 +1939,329 @@ func init() {
       },
       "additionalProperties": false,
       "x-elm-natural-fields": true
+    },
+    "oscarInhibitionError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "message": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/oscarInhibitionStatus"
+        }
+      }
+    },
+    "oscarInhibitionMatcher": {
+      "type": "object",
+      "required": [
+        "label",
+        "operator",
+        "value"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string",
+          "pattern": "^(=|!=|=~|!~)$"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "oscarInhibitionRule": {
+      "type": "object",
+      "required": [
+        "name",
+        "source_matchers",
+        "target_matchers",
+        "equal"
+      ],
+      "properties": {
+        "equal": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^oscar-inh-([1-9][0-9]*)-r[1-9][0-9]*$"
+        },
+        "source_matchers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionMatcher"
+          }
+        },
+        "target_matchers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionMatcher"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "oscarInhibitionSet": {
+      "type": "object",
+      "required": [
+        "rules"
+      ],
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionRule"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "oscarInhibitionStatus": {
+      "type": "object",
+      "properties": {
+        "active_digest": {
+          "type": "string"
+        },
+        "active_generation": {
+          "type": "integer",
+          "format": "uint64"
+        },
+        "build_version": {
+          "type": "string"
+        },
+        "contract_version": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "etag": {
+          "type": "string"
+        },
+        "external_rule_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instance_id": {
+          "type": "string"
+        },
+        "last_successful_base_identity": {
+          "type": "string"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "managed_file_healthy": {
+          "type": "boolean"
+        },
+        "persisted_digest": {
+          "type": "string"
+        },
+        "persisted_generation": {
+          "type": "integer",
+          "format": "uint64"
+        },
+        "recording": {
+          "type": "object",
+          "properties": {
+            "admitted": {
+              "type": "integer"
+            },
+            "cache_bypasses": {
+              "type": "integer"
+            },
+            "capture_drops": {
+              "type": "integer"
+            },
+            "flag_enabled": {
+              "type": "boolean"
+            },
+            "interest_active": {
+              "type": "boolean"
+            },
+            "last_successful_receipt": {
+              "type": "string",
+              "x-nullable": true
+            },
+            "output_drops": {
+              "type": "integer"
+            },
+            "output_failures": {
+              "type": "integer"
+            },
+            "problem_since": {
+              "type": "string",
+              "x-nullable": true
+            },
+            "queue_length": {
+              "type": "integer"
+            },
+            "recovered_at": {
+              "type": "string",
+              "x-nullable": true
+            },
+            "runtime_epoch": {
+              "type": "string"
+            },
+            "sink_configured": {
+              "type": "boolean"
+            },
+            "sink_initialized": {
+              "type": "boolean"
+            },
+            "state": {
+              "type": "string"
+            },
+            "supported": {
+              "type": "boolean"
+            },
+            "suppressed_repeats": {
+              "type": "integer"
+            }
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionRule"
+          }
+        },
+        "runtime_epoch": {
+          "type": "string"
+        }
+      }
+    },
+    "oscarInhibitionValidation": {
+      "type": "object",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionRule"
+          }
+        }
+      }
+    },
+    "oscarPageScopeGroup": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "field",
+              "operator",
+              "value"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "pattern": "^label:.+"
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "isAnyOf"
+                ]
+              },
+              "value": {
+                "description": "A string for equals or an array of 1 through 100 strings for isAnyOf.",
+                "x-elm-json-value": true
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "logicOperator": {
+          "type": "string",
+          "enum": [
+            "and",
+            "or"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "x-elm-omit-absent": "logicOperator"
+    },
+    "oscarPendingAction": {
+      "type": "object",
+      "required": [
+        "action",
+        "revision",
+        "rule_ids",
+        "admitted_at",
+        "eligible_at"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "admitted_at": {
+          "type": "string"
+        },
+        "eligible_at": {
+          "type": "string"
+        },
+        "episode": {
+          "description": "Exact admission identifier for authorized early release on the private native page.",
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "rule_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     },
     "oscarPolicyBinding": {
       "type": "object",
@@ -1566,6 +2327,63 @@ func init() {
           ]
         }
       }
+    },
+    "oscarScopedPageRequest": {
+      "type": "object",
+      "required": [
+        "version",
+        "scope",
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "description": "Existing OSCAR GET page parameters, each represented as an array of strings.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "unrestricted",
+            "allow",
+            "deny"
+          ],
+          "properties": {
+            "allow": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/definitions/oscarPageScopeGroup"
+              }
+            },
+            "deny": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/definitions/oscarPageScopeGroup"
+              }
+            },
+            "unrestricted": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "version": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "peerStatus": {
       "type": "object",
@@ -1744,6 +2562,12 @@ func init() {
       "in": "header",
       "required": true
     },
+    "oscarActionScope": {
+      "type": "string",
+      "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+      "name": "X-Oscar-Action-Scope",
+      "in": "header"
+    },
     "oscarActionSender": {
       "type": "string",
       "name": "X-Oscar-Action-Sender",
@@ -1765,6 +2589,13 @@ func init() {
     "oscarActionTime": {
       "type": "string",
       "name": "X-Oscar-Action-Time",
+      "in": "header",
+      "required": true
+    },
+    "oscarInhibitionKey": {
+      "type": "string",
+      "description": "Dedicated internal managed inhibition service credential.",
+      "name": "X-Oscar-Inhibition-Key",
       "in": "header",
       "required": true
     },
@@ -2082,6 +2913,12 @@ func init() {
           },
           {
             "type": "string",
+            "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+            "name": "X-Oscar-Action-Scope",
+            "in": "header"
+          },
+          {
+            "type": "string",
             "description": "Signed recovery directive required only for a freshly fenced policy recovery submission.",
             "name": "X-Oscar-Action-Recovery",
             "in": "header"
@@ -2135,6 +2972,96 @@ func init() {
         }
       }
     },
+    "/oscar/actions/contact-check": {
+      "post": {
+        "description": "Private owner check for one frozen human worker contact. Performs no admission or settlement.",
+        "tags": [
+          "alert"
+        ],
+        "operationId": "checkOscarActionContact",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Sender",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Key-Id",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Time",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Subject",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Grant",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "X-Oscar-Action-Signature",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+            "name": "X-Oscar-Action-Scope",
+            "in": "header"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarContactCheck"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact authorized request bytes including fresh nonce",
+            "schema": {
+              "$ref": "#/definitions/oscarContactCheck"
+            },
+            "headers": {
+              "X-Oscar-Contact-Response": {
+                "type": "string",
+                "description": "Operator HMAC over purpose, request signature and exact response digest"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid contact binding"
+          },
+          "401": {
+            "description": "Invalid action assertion"
+          },
+          "403": {
+            "description": "Contact permission denied"
+          },
+          "409": {
+            "description": "Changed or unavailable contact"
+          },
+          "503": {
+            "description": "Native authority unavailable"
+          }
+        }
+      }
+    },
     "/oscar/actions/eligibility": {
       "post": {
         "description": "Evaluate current eligibility without issuing a permit. Requires an exact-body Middleware action assertion.",
@@ -2178,6 +3105,12 @@ func init() {
             "name": "X-Oscar-Action-Signature",
             "in": "header",
             "required": true
+          },
+          {
+            "type": "string",
+            "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+            "name": "X-Oscar-Action-Scope",
+            "in": "header"
           },
           {
             "name": "body",
@@ -2265,6 +3198,12 @@ func init() {
             "name": "X-Oscar-Action-Signature",
             "in": "header",
             "required": true
+          },
+          {
+            "type": "string",
+            "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+            "name": "X-Oscar-Action-Scope",
+            "in": "header"
           },
           {
             "type": "string",
@@ -2370,6 +3309,12 @@ func init() {
           },
           {
             "type": "string",
+            "description": "Comma-separated intersection of silenced, inhibited, persistence and unknown.",
+            "name": "delivery_controls",
+            "in": "query"
+          },
+          {
+            "type": "string",
             "name": "grid_filter",
             "in": "query"
           },
@@ -2415,6 +3360,293 @@ func init() {
             "description": "Internal server error",
             "schema": {
               "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "/oscar/alerts/scoped-page": {
+      "post": {
+        "description": "Read a native page under an operator-signed authority. See docs/alerts_api.md for the HMAC transcript and limits.",
+        "tags": [
+          "alert"
+        ],
+        "operationId": "getOscarScopedAlertsPage",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "operator",
+            "name": "X-Oscar-Read-Sender",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "v1",
+            "name": "X-Oscar-Read-Key-Id",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Unix timestamp in seconds",
+            "name": "X-Oscar-Read-Time",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Unpadded base64url of the acting operator ID",
+            "name": "X-Oscar-Read-Subject",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "read:alerts",
+            "name": "X-Oscar-Read-Grant",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "Hex HMAC-SHA256 over the scoped read transcript",
+            "name": "X-Oscar-Read-Signature",
+            "in": "header",
+            "required": true
+          },
+          {
+            "name": "request",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarScopedPageRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized native page with contract version 2",
+            "schema": {
+              "$ref": "#/definitions/oscarAlertPage"
+            },
+            "headers": {
+              "X-Oscar-Scoped-Page-Version": {
+                "type": "string",
+                "description": "Signed scope contract version 1"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid envelope, policy or paging parameters"
+          },
+          "401": {
+            "description": "Invalid read assertion or operator key unavailable"
+          },
+          "405": {
+            "description": "Method must be POST"
+          },
+          "408": {
+            "description": "Request body read deadline expired"
+          },
+          "413": {
+            "description": "Body exceeds the read limit"
+          },
+          "500": {
+            "description": "Internal server error",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "503": {
+            "description": "Overall request timeout expired, concurrent read limit reached, or transport read deadline unavailable"
+          }
+        }
+      }
+    },
+    "/oscar/inhibition/rules": {
+      "put": {
+        "description": "Replace the whole managed set. Errors may follow activation; inspect status and reconcile. Same-content retries repair durability without activating components.",
+        "tags": [
+          "oscarInhibition"
+        ],
+        "operationId": "putOscarInhibitionRules",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Dedicated internal managed inhibition service credential.",
+            "name": "X-Oscar-Inhibition-Key",
+            "in": "header",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "If-Match",
+            "in": "header",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionSet"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active and durable confirmation",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionStatus"
+            },
+            "headers": {
+              "ETag": {
+                "type": "string"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid authored rules",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "403": {
+            "description": "Invalid or missing service credential",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "409": {
+            "description": "Reserved name conflict in base configuration",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "412": {
+            "description": "Stale ETag; re-read native and SQL state",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "413": {
+            "description": "Request exceeds byte limit",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "422": {
+            "description": "Runtime activation failed",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "428": {
+            "description": "If-Match required",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "503": {
+            "description": "Persistence unconfirmed or coordinator unavailable",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          }
+        }
+      }
+    },
+    "/oscar/inhibition/status": {
+      "get": {
+        "description": "Internal managed inhibition status; requires the dedicated service credential.",
+        "tags": [
+          "oscarInhibition"
+        ],
+        "operationId": "getOscarInhibitionStatus",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Dedicated internal managed inhibition service credential.",
+            "name": "X-Oscar-Inhibition-Key",
+            "in": "header",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active and durable state are reported separately. ETag is the concurrency authority.",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionStatus"
+            },
+            "headers": {
+              "ETag": {
+                "type": "string"
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid or missing service credential",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "503": {
+            "description": "Managed coordinator unavailable",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          }
+        }
+      }
+    },
+    "/oscar/inhibition/validate": {
+      "post": {
+        "description": "Validate and canonicalize a complete structured managed set without side effects.",
+        "tags": [
+          "oscarInhibition"
+        ],
+        "operationId": "validateOscarInhibition",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Dedicated internal managed inhibition service credential.",
+            "name": "X-Oscar-Inhibition-Key",
+            "in": "header",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionSet"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Canonical definition and semantic digest",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionValidation"
+            }
+          },
+          "400": {
+            "description": "Invalid authored rules",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "403": {
+            "description": "Invalid or missing service credential",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
+            }
+          },
+          "413": {
+            "description": "Request exceeds byte limit",
+            "schema": {
+              "$ref": "#/definitions/oscarInhibitionError"
             }
           }
         }
@@ -2665,6 +3897,141 @@ func init() {
         }
       }
     },
+    "OscarInhibitionErrorErrorsItems0": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "OscarInhibitionStatusError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "OscarInhibitionStatusRecording": {
+      "type": "object",
+      "properties": {
+        "admitted": {
+          "type": "integer"
+        },
+        "cache_bypasses": {
+          "type": "integer"
+        },
+        "capture_drops": {
+          "type": "integer"
+        },
+        "flag_enabled": {
+          "type": "boolean"
+        },
+        "interest_active": {
+          "type": "boolean"
+        },
+        "last_successful_receipt": {
+          "type": "string",
+          "x-nullable": true
+        },
+        "output_drops": {
+          "type": "integer"
+        },
+        "output_failures": {
+          "type": "integer"
+        },
+        "problem_since": {
+          "type": "string",
+          "x-nullable": true
+        },
+        "queue_length": {
+          "type": "integer"
+        },
+        "recovered_at": {
+          "type": "string",
+          "x-nullable": true
+        },
+        "runtime_epoch": {
+          "type": "string"
+        },
+        "sink_configured": {
+          "type": "boolean"
+        },
+        "sink_initialized": {
+          "type": "boolean"
+        },
+        "state": {
+          "type": "string"
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "suppressed_repeats": {
+          "type": "integer"
+        }
+      }
+    },
+    "OscarPageScopeGroupItemsItems0": {
+      "type": "object",
+      "required": [
+        "field",
+        "operator",
+        "value"
+      ],
+      "properties": {
+        "field": {
+          "type": "string",
+          "pattern": "^label:.+"
+        },
+        "operator": {
+          "type": "string",
+          "enum": [
+            "equals",
+            "isAnyOf"
+          ]
+        },
+        "value": {
+          "description": "A string for equals or an array of 1 through 100 strings for isAnyOf.",
+          "x-elm-json-value": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "OscarScopedPageRequestScope": {
+      "type": "object",
+      "required": [
+        "unrestricted",
+        "allow",
+        "deny"
+      ],
+      "properties": {
+        "allow": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/oscarPageScopeGroup"
+          }
+        },
+        "deny": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/oscarPageScopeGroup"
+          }
+        },
+        "unrestricted": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "alert": {
       "type": "object",
       "required": [
@@ -2842,6 +4209,10 @@ func init() {
             "startsAt": {
               "type": "string",
               "format": "date-time"
+            },
+            "startsAtRaw": {
+              "description": "Exact UTC RFC3339Nano native occurrence start; startsAt retains its existing millisecond serialization.",
+              "type": "string"
             },
             "status": {
               "$ref": "#/definitions/alertStatus"
@@ -3277,6 +4648,13 @@ func init() {
           "type": "integer",
           "format": "int64"
         },
+        "delivery_controls_by_fingerprint": {
+          "description": "Independent silenced, inhibited and unknown flags, pending actions and server_time for each selected fingerprint.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/oscarDeliveryControls"
+          }
+        },
         "records": {
           "$ref": "#/definitions/gettableAlerts"
         },
@@ -3350,6 +4728,78 @@ func init() {
         }
       }
     },
+    "oscarContactCheck": {
+      "type": "object",
+      "required": [
+        "nonce",
+        "operation_id",
+        "command_digest",
+        "episode_ref",
+        "severity_revision",
+        "target_key",
+        "effect_digest"
+      ],
+      "properties": {
+        "command_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "effect_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "episode_ref": {
+          "$ref": "#/definitions/oscarEpisodeRef"
+        },
+        "nonce": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "severity_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "target_key": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "oscarDeliveryControls": {
+      "type": "object",
+      "required": [
+        "silenced",
+        "inhibited",
+        "unknown",
+        "server_time",
+        "pending"
+      ],
+      "properties": {
+        "inhibited": {
+          "type": "boolean"
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarPendingAction"
+          }
+        },
+        "server_time": {
+          "type": "string"
+        },
+        "silenced": {
+          "type": "boolean"
+        },
+        "unknown": {
+          "type": "boolean"
+        }
+      }
+    },
     "oscarDispatchTarget": {
       "type": "object",
       "required": [
@@ -3412,6 +4862,298 @@ func init() {
       },
       "additionalProperties": false,
       "x-elm-natural-fields": true
+    },
+    "oscarInhibitionError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/OscarInhibitionErrorErrorsItems0"
+          }
+        },
+        "message": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/oscarInhibitionStatus"
+        }
+      }
+    },
+    "oscarInhibitionMatcher": {
+      "type": "object",
+      "required": [
+        "label",
+        "operator",
+        "value"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string",
+          "pattern": "^(=|!=|=~|!~)$"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "oscarInhibitionRule": {
+      "type": "object",
+      "required": [
+        "name",
+        "source_matchers",
+        "target_matchers",
+        "equal"
+      ],
+      "properties": {
+        "equal": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^oscar-inh-([1-9][0-9]*)-r[1-9][0-9]*$"
+        },
+        "source_matchers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionMatcher"
+          }
+        },
+        "target_matchers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionMatcher"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "oscarInhibitionSet": {
+      "type": "object",
+      "required": [
+        "rules"
+      ],
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionRule"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "oscarInhibitionStatus": {
+      "type": "object",
+      "properties": {
+        "active_digest": {
+          "type": "string"
+        },
+        "active_generation": {
+          "type": "integer",
+          "format": "uint64"
+        },
+        "build_version": {
+          "type": "string"
+        },
+        "contract_version": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "etag": {
+          "type": "string"
+        },
+        "external_rule_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instance_id": {
+          "type": "string"
+        },
+        "last_successful_base_identity": {
+          "type": "string"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "managed_file_healthy": {
+          "type": "boolean"
+        },
+        "persisted_digest": {
+          "type": "string"
+        },
+        "persisted_generation": {
+          "type": "integer",
+          "format": "uint64"
+        },
+        "recording": {
+          "type": "object",
+          "properties": {
+            "admitted": {
+              "type": "integer"
+            },
+            "cache_bypasses": {
+              "type": "integer"
+            },
+            "capture_drops": {
+              "type": "integer"
+            },
+            "flag_enabled": {
+              "type": "boolean"
+            },
+            "interest_active": {
+              "type": "boolean"
+            },
+            "last_successful_receipt": {
+              "type": "string",
+              "x-nullable": true
+            },
+            "output_drops": {
+              "type": "integer"
+            },
+            "output_failures": {
+              "type": "integer"
+            },
+            "problem_since": {
+              "type": "string",
+              "x-nullable": true
+            },
+            "queue_length": {
+              "type": "integer"
+            },
+            "recovered_at": {
+              "type": "string",
+              "x-nullable": true
+            },
+            "runtime_epoch": {
+              "type": "string"
+            },
+            "sink_configured": {
+              "type": "boolean"
+            },
+            "sink_initialized": {
+              "type": "boolean"
+            },
+            "state": {
+              "type": "string"
+            },
+            "supported": {
+              "type": "boolean"
+            },
+            "suppressed_repeats": {
+              "type": "integer"
+            }
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionRule"
+          }
+        },
+        "runtime_epoch": {
+          "type": "string"
+        }
+      }
+    },
+    "oscarInhibitionValidation": {
+      "type": "object",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/oscarInhibitionRule"
+          }
+        }
+      }
+    },
+    "oscarPageScopeGroup": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/OscarPageScopeGroupItemsItems0"
+          }
+        },
+        "logicOperator": {
+          "type": "string",
+          "enum": [
+            "and",
+            "or"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "x-elm-omit-absent": "logicOperator"
+    },
+    "oscarPendingAction": {
+      "type": "object",
+      "required": [
+        "action",
+        "revision",
+        "rule_ids",
+        "admitted_at",
+        "eligible_at"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "admitted_at": {
+          "type": "string"
+        },
+        "eligible_at": {
+          "type": "string"
+        },
+        "episode": {
+          "description": "Exact admission identifier for authorized early release on the private native page.",
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "rule_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     },
     "oscarPolicyBinding": {
       "type": "object",
@@ -3478,6 +5220,63 @@ func init() {
           ]
         }
       }
+    },
+    "oscarScopedPageRequest": {
+      "type": "object",
+      "required": [
+        "version",
+        "scope",
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "description": "Existing OSCAR GET page parameters, each represented as an array of strings.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "unrestricted",
+            "allow",
+            "deny"
+          ],
+          "properties": {
+            "allow": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/definitions/oscarPageScopeGroup"
+              }
+            },
+            "deny": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/definitions/oscarPageScopeGroup"
+              }
+            },
+            "unrestricted": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "version": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "peerStatus": {
       "type": "object",
@@ -3656,6 +5455,12 @@ func init() {
       "in": "header",
       "required": true
     },
+    "oscarActionScope": {
+      "type": "string",
+      "description": "Required for operator requests. Signed unpadded base64url JSON containing the short-lived independent read and action policies.",
+      "name": "X-Oscar-Action-Scope",
+      "in": "header"
+    },
     "oscarActionSender": {
       "type": "string",
       "name": "X-Oscar-Action-Sender",
@@ -3677,6 +5482,13 @@ func init() {
     "oscarActionTime": {
       "type": "string",
       "name": "X-Oscar-Action-Time",
+      "in": "header",
+      "required": true
+    },
+    "oscarInhibitionKey": {
+      "type": "string",
+      "description": "Dedicated internal managed inhibition service credential.",
+      "name": "X-Oscar-Inhibition-Key",
       "in": "header",
       "required": true
     },

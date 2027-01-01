@@ -89,7 +89,9 @@ func TestOscarActionTrackedJoinerIsLoggedFiring(t *testing.T) {
 	require.NoError(t, r.alerts.Put(t.Context(), joiner))
 	stored, err := r.alerts.Get(joiner.Fingerprint())
 	require.NoError(t, err)
+	j.mu.Lock()
 	j.projections[stored] = transportProjection(t, stored, "33333333-3333-4333-8333-000000000001", "firing")
+	j.mu.Unlock()
 	wait("firing:B")
 
 	recv := &nflogpb.Receiver{GroupName: "team", Integration: "incidentio"}
@@ -104,6 +106,7 @@ func TestOscarActionTrackedJoinerIsLoggedFiring(t *testing.T) {
 	require.NoError(t, r.alerts.Put(t.Context(), alert.New(model.Alert{Labels: direct.Labels, StartsAt: now, EndsAt: end}, end, false)))
 	wait("resolved:A")
 	end = time.Now()
+	j.mu.Lock()
 	delete(j.projections, stored)
 	// Project the resolved joiner as the same tracked episode the moment it is inspected.
 	j.inspectSource = func(s *alert.Alert) error {
@@ -112,6 +115,7 @@ func TestOscarActionTrackedJoinerIsLoggedFiring(t *testing.T) {
 		}
 		return nil
 	}
+	j.mu.Unlock()
 	require.NoError(t, r.alerts.Put(t.Context(), alert.New(model.Alert{Labels: joiner.Labels, StartsAt: now, EndsAt: end}, end, false)))
 	wait("resolved:B") // AC-1
 }
