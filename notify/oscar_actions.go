@@ -228,7 +228,7 @@ func (b *ordinaryBaseline) acknowledged(m *alert.Alert) bool {
 		}
 	})
 	resolved, ok := b.states[b.hash(m)]
-	return ok && resolved == m.Resolved()
+	return ok && resolved == m.Resolved() && !returnUntold(b.entry, m)
 }
 
 // OrdinaryLogBaseline returns the state acknowledged by the prior native group

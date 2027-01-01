@@ -66,6 +66,9 @@ type Alert struct {
 	// separate from Timeout, whose existing value controls native merge behavior.
 	EndTimeSource  EndTimeSource
 	ResolveTimeout time.Duration
+	// ReturnedAt is the start of the first occurrence after the alert's last
+	// explicit clear. Zero when the provider has not seen it return.
+	ReturnedAt time.Time `json:"-"`
 
 	// The fingerprint of Labels, computed once by New. The labels must not
 	// be modified after construction.
@@ -141,6 +144,24 @@ func (a *Alert) Fingerprint() model.Fingerprint {
 // consumers which only need the labels do not hash them again.
 func (a *Alert) LabelSet() labelset.LabelSet {
 	return labelset.New(a.Labels, a.fingerprint)
+}
+
+// clearSkew bounds how far the clock of a sender that clears an alert may be
+// ahead. An end later than that is one that runs out, not a clear.
+const clearSkew = 5 * time.Second
+
+// Succeeds records on a whether the alert was cleared and has started again
+// since old, the provider's previous state of the same alert. An end that only
+// ran out is no clear: a restarted rule engine gives unchanged alerts a new start.
+func (a *Alert) Succeeds(old *Alert) {
+	returned := old.ReturnedAt
+	cleared := !old.Timeout && old.ResolvedAt(a.UpdatedAt) && !old.EndsAt.After(old.UpdatedAt.Add(clearSkew))
+	if cleared && !a.ResolvedAt(a.UpdatedAt) && a.StartsAt.After(old.StartsAt) {
+		returned = a.StartsAt
+	}
+	if !a.ReturnedAt.Equal(returned) { // a may already be visible to readers
+		a.ReturnedAt = returned
+	}
 }
 
 // Merge merges the timespan of two alerts based and overwrites annotations

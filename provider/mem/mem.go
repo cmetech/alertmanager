@@ -57,6 +57,9 @@ type Alerts struct {
 	variants    map[string]map[model.Fingerprint]bool
 
 	alerts *store.Alerts
+	// collected has the alerts of the last GC pass that had just ended, so that
+	// one which starts again is not taken for one never seen before.
+	collected map[model.Fingerprint]*alert.Alert
 
 	listeners map[int]listeningAlerts
 	next      int
@@ -381,8 +384,12 @@ func (a *Alerts) gcAlerts() []*alert.Alert {
 	a.passKept, a.passOldest = 0, time.Time{}
 	deleted := a.alerts.GC()
 	a.kept.Store(&keptResolves{a.passKept, a.passOldest})
+	a.collected = make(map[model.Fingerprint]*alert.Alert)
 	for _, old := range deleted {
 		fp := old.Fingerprint()
+		if start.Sub(old.EndsAt) < 5*time.Minute {
+			a.collected[fp] = old
+		}
 		owner := a.owners[fp]
 		if a.actionObserver != nil && (owner == "" || a.variants[owner][fp]) {
 			a.actionObserver(owner, old, true)
@@ -617,6 +624,7 @@ func (a *Alerts) putLocked(ctx context.Context, messages *[]*provider.Alert, ale
 				if replacement, ignore := alert.OrderedWebhook(&old.Alert, alrt, time.Now()); ignore {
 					continue
 				} else if replacement != nil {
+					replacement.Succeeds(old)
 					a.storeLocked(ctx, messages, replacement, true)
 					continue
 				}
@@ -638,6 +646,9 @@ func (a *Alerts) putLocked(ctx context.Context, messages *[]*provider.Alert, ale
 				(alrt.StartsAt.After(old.StartsAt) && alrt.StartsAt.Before(old.EndsAt))) {
 				alrt = old.Merge(alrt)
 			}
+			alrt.Succeeds(old)
+		} else if old := a.collected[fp]; old != nil {
+			alrt.Succeeds(old)
 		}
 
 		a.storeLocked(ctx, messages, alrt, existing)

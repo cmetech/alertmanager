@@ -180,7 +180,14 @@ func (n *DedupStage) Exec(ctx context.Context, _ *slog.Logger, alerts ...*alert.
 	if ctxNow, ok := Now(ctx); ok {
 		now = ctxNow
 	}
-	updateReason := n.needsUpdate(entry, firingSet, resolvedSet, repeatInterval, now)
+	reason := func(members []*alert.Alert, firing, resolved map[uint64]struct{}) NotifyReason {
+		r := n.needsUpdate(entry, firing, resolved, repeatInterval, now)
+		if r == ReasonDoNotNotify && entry != nil && returnUntold(entry, members...) {
+			return ReasonNewAlertsInGroup
+		}
+		return r
+	}
+	updateReason := reason(alerts, firingSet, resolvedSet)
 	if reader, ok := ctx.Value(ordinaryReaderKey{}).(OrdinaryReader); ok && len(alerts) > 0 {
 		if entry != nil {
 			ctx = context.WithValue(ctx, incompleteContentKey{}, &ordinaryBaseline{entry: entry, hash: n.hash, repeatDue: repeatElapsed(entry, now, repeatInterval)})
@@ -190,7 +197,7 @@ func (n *DedupStage) Exec(ctx context.Context, _ *slog.Logger, alerts ...*alert.
 				return false
 			}
 			_, _, f, r := partitionAlertsByState(members, n.hash)
-			return n.needsUpdate(entry, f, r, repeatInterval, now).shouldNotify()
+			return reason(members, f, r).shouldNotify()
 		}
 		batch, err := reader(ctx, n.recv.GroupName, n.recv.Integration, int(n.recv.Idx), alerts, due)
 		if err != nil {
@@ -205,7 +212,7 @@ func (n *DedupStage) Exec(ctx context.Context, _ *slog.Logger, alerts ...*alert.
 		ctx = context.WithValue(ctx, ordinaryBatchKey{}, batch)
 		firing, resolved, firingSet, resolvedSet = partitionAlertsByState(alerts, n.hash)
 		ctx = WithResolvedAlerts(WithFiringAlerts(ctx, firing), resolved)
-		updateReason = n.needsUpdate(entry, firingSet, resolvedSet, repeatInterval, now)
+		updateReason = reason(alerts, firingSet, resolvedSet)
 		if !updateReason.shouldNotify() {
 			updateReason = ReasonRepeatIntervalElapsed
 		}
