@@ -140,6 +140,7 @@ func TestDispatcherQueuedObsoleteClearKeepsLaterInterval(t *testing.T) {
 			t.Logf("provider resolved=%v, aggregation resolved=%v", stored.Resolved(), got.Resolved())
 			require.Equal(t, current.StartsAt, got.StartsAt, "queued old clear replaced newer aggregation interval")
 			require.False(t, got.Resolved(), "queued old clear made active aggregation appear resolved")
+			require.True(t, got.ReturnedAt.Equal(current.StartsAt), "the group knows that it returned, in both orders")
 		})
 	}
 }

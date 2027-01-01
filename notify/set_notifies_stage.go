@@ -88,6 +88,7 @@ func (n SetNotifiesStage) Exec(ctx context.Context, l *slog.Logger, alerts ...*a
 	}
 
 	var held error
+	group, told := alerts, alerts
 	if batch, ordinary := ctx.Value(ordinaryBatchKey{}).(OrdinaryBatch); ordinary {
 		if batch.LogMembers == nil {
 			return ctx, alerts, nil
@@ -97,6 +98,7 @@ func (n SetNotifiesStage) Exec(ctx context.Context, l *slog.Logger, alerts ...*a
 		if len(accepted) == 0 {
 			return ctx, alerts, held
 		}
+		group, told = batch.group, accepted
 		if !slices.Equal(accepted, batch.group) {
 			f, r, fs, rs := partitionAlertsByState(accepted, batch.hash)
 			firing = retainLoggedMembers(f, fs, batch.groupFiring, batch.previous.GetFiringAlerts())
@@ -120,6 +122,7 @@ func (n SetNotifiesStage) Exec(ctx context.Context, l *slog.Logger, alerts ...*a
 
 	// Extract receiver data from context if present (it's ok for it to be nil).
 	store, _ := NflogStore(ctx)
+	tellReturns(store, group, told)
 	if err := n.nflog.Log(n.recv, gkey, firing, resolved, muted, store, expiry); err != nil {
 		return ctx, nil, err
 	}

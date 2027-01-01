@@ -1,3 +1,15 @@
+## Unreleased — Report an alarm that returns within 30 seconds of its clear (OSC-1487)
+
+- Fixed: an alert that was cleared and started again before the next group notification was not reported until the repeat
+  interval, up to four hours later. OSCAR history had closed it by then, so Alert View did not show it. It is now reported
+  at the next group notification, once for each integration.
+- Unchanged: an alert that is sent again without a clear, or whose end only ran out, is not reported again. Neither is an
+  open alert after an upgrade or a restart.
+- Limits: the alert stays hidden as before when native restarts between the return and its notification, when the group
+  interval is longer than 5 minutes, or when ended alerts are collected twice between the clear and the return. An open
+  alert whose end is always less than 5 seconds ahead, and that gets a new start after a pause, is reported once more.
+- No configuration change. Rollback: start the previous image. It ignores the new key in the notification log.
+
 ## Unreleased — A list of accepted alerts for the OSCAR sync service (OSC-1761)
 
 - Added: `GET /api/v2/oscar/arrivals` gives the alerts that were just accepted to the OSCAR sync service, before they are

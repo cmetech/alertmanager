@@ -216,6 +216,11 @@ func (a *Alerts) applyOrdered(ctx context.Context, owner string, incoming *alert
 			return errors.New("managed fingerprint collision")
 		}
 		existing[fp] = err == nil
+		if err == nil {
+			incoming.Succeeds(old)
+		} else if old := a.collected[fp]; old != nil {
+			incoming.Succeeds(old)
+		}
 		changes = append(changes, incoming)
 		size += managedSize(incoming)
 	}
