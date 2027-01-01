@@ -170,6 +170,7 @@ func TestReturnedMemberThatIsHeldStaysDue(t *testing.T) {
 }
 
 // BenchmarkReturnedGroup is one flush of a group that one integration takes.
+// The returned members return again before each flush, so each flush reports them.
 func BenchmarkReturnedGroup(b *testing.B) {
 	t0 := time.Now().Add(-time.Minute)
 	for _, size := range []int{1, 100, 1000} {
@@ -187,9 +188,49 @@ func BenchmarkReturnedGroup(b *testing.B) {
 				_, accept := f.due(b, "a", alerts...)
 				accept()
 				b.ReportAllocs()
+				for n := time.Duration(1); b.Loop(); n++ {
+					for _, a := range alerts[:min(returned, size)] {
+						a.ReturnedAt = t0.Add(n)
+					}
+					sent, tell := f.due(b, "a", alerts...)
+					if returned > 0 {
+						require.Len(b, sent, size)
+						accept = tell
+					}
+					accept()
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkReturnedAcknowledged asks for each member whether it is acknowledged, as the
+// action reader does, in a group whose members have all returned and been told.
+func BenchmarkReturnedAcknowledged(b *testing.B) {
+	t0 := time.Now().Add(-time.Minute)
+	for _, size := range []int{100, 1000} {
+		for _, returned := range []bool{false, true} {
+			b.Run(fmt.Sprintf("alerts=%d/returned=%t", size, returned), func(b *testing.B) {
+				f := newReturnedFlush(b)
+				alerts := make([]*alert.Alert, size)
+				for i := range alerts {
+					alerts[i] = returnedMember(fmt.Sprint(i), t0, time.Time{})
+					if returned {
+						alerts[i].ReturnedAt = t0
+					}
+				}
+				_, accept := f.due(b, "a", alerts...)
+				accept()
+				f.ctx = WithOrdinaryReader(f.ctx, func(ctx context.Context, _, _ string, _ int, members []*alert.Alert, _ func([]*alert.Alert) bool) (OrdinaryBatch, error) {
+					ack, _, _ := OrdinaryLogBaseline(ctx)
+					for _, m := range members {
+						require.True(b, ack(m))
+					}
+					return OrdinaryBatch{}, nil
+				})
+				b.ReportAllocs()
 				for b.Loop() {
 					f.due(b, "a", alerts...)
-					accept()
 				}
 			})
 		}

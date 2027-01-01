@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/common/model"
 
 	"github.com/prometheus/alertmanager/alert"
+	"github.com/prometheus/alertmanager/nflog"
 	"github.com/prometheus/alertmanager/nflog/nflogpb"
 )
 
@@ -213,6 +214,7 @@ type (
 		repeatDue bool
 		once      sync.Once
 		states    map[uint64]bool
+		told      returns
 	}
 )
 
@@ -226,9 +228,10 @@ func (b *ordinaryBaseline) acknowledged(m *alert.Alert) bool {
 		for _, h := range b.entry.ResolvedAlerts {
 			b.states[h] = true
 		}
+		b.told = returnsIn(nflog.NewStore(b.entry))
 	})
 	resolved, ok := b.states[b.hash(m)]
-	return ok && resolved == m.Resolved() && !returnUntold(b.entry, m)
+	return ok && resolved == m.Resolved() && !b.told.untold(m)
 }
 
 // OrdinaryLogBaseline returns the state acknowledged by the prior native group

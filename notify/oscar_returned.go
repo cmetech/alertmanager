@@ -15,6 +15,7 @@ package notify
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/prometheus/common/model"
 
@@ -38,25 +39,21 @@ func returnsIn(data *nflog.Store) (r returns) {
 	return r
 }
 
-// returnUntold reports whether a firing member returned after a clear and the
-// integration of this entry has not been told.
-func returnUntold(entry *nflogpb.Entry, members ...*alert.Alert) bool {
-	var told returns
-	for _, m := range members {
-		s := m.ProviderSource()
-		if s.ReturnedAt.IsZero() || m.Resolved() {
-			continue
-		}
-		if told == nil {
-			if told = returnsIn(nflog.NewStore(entry)); told == nil {
-				return true
-			}
-		}
-		if at, ok := told[s.Fingerprint()]; !ok || at != s.ReturnedAt.UnixNano() {
-			return true
-		}
+// untold reports whether a firing member returned after a clear and is not noted.
+func (told returns) untold(m *alert.Alert) bool {
+	s := m.ProviderSource()
+	if s.ReturnedAt.IsZero() || m.Resolved() {
+		return false
 	}
-	return false
+	at, ok := told[s.Fingerprint()]
+	return !ok || at != s.ReturnedAt.UnixNano()
+}
+
+// returnUntold reports whether a member returned and the integration of this
+// entry has not been told. It reads the entry only when a member has returned.
+func returnUntold(entry *nflogpb.Entry, members ...*alert.Alert) bool {
+	returned := func(m *alert.Alert) bool { return returns(nil).untold(m) }
+	return slices.ContainsFunc(members, returned) && slices.ContainsFunc(members, returnsIn(nflog.NewStore(entry)).untold)
 }
 
 // tellReturns notes the returns among the accepted members and keeps what was
